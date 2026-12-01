@@ -436,7 +436,9 @@ async def close_session(session: Session) -> list[str]:
             except Exception as error:  # noqa: BLE001
                 problems.append(f"{earbud.side} {step}: {error!r}")
     for earbud in connected:
-        if earbud.cis_link is not None:
+        # A CIS that is already gone (Bumble drops it from cis_links) only
+        # waited 5 s for the controller to refuse its disconnection.
+        if earbud.cis_link is not None and earbud.cis_link.handle in session.device.cis_links:
             try:
                 await asyncio.wait_for(earbud.cis_link.disconnect(), 5)
             except asyncio.CancelledError as error:

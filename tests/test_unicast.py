@@ -490,3 +490,41 @@ async def test_a_half_built_stream_is_cleaned_up(monkeypatch):
     for ase_id in client.sink_ase_ids:
         state = await client.read_state(ase_id)
         assert state["state"] in ("IDLE", "CODEC_CONFIGURED", "RELEASING"), state
+
+
+async def test_an_earbud_back_in_its_case_ends_the_stream_normally():
+    """The CIS drops first (about a second before the ACL link, 2026-12-01):
+    the stream ends at once and without an exception, and closing the session
+    does not wait for a CIS that is gone."""
+    import types
+
+    from leaudio import capture, play
+
+    devices = Devices(3)
+    devices[0].cis_enabled = True
+    add_virtual_earbud(devices[1], bap.AudioLocation.FRONT_RIGHT)
+    add_virtual_earbud(devices[2], bap.AudioLocation.FRONT_LEFT)
+    await devices.setup_connection()
+    devices[0].pairing_config_factory = earbuds_info.just_works_pairing
+    connections = [c for c in devices[0].connections.values() if c.peer_address != devices[0].random_address]
+    for connection in connections:
+        await asyncio.wait_for(connection.pair(), 10)
+    session = await asyncio.wait_for(unicast.open_session(
+        devices[0], connections, SETTING, presentation_delay_us=20000,
+        retransmission_number=2, max_transport_latency_ms=8), 30)
+    rate = SETTING.sampling_frequency_hz
+    ring = capture.StereoRing(capacity_frames=rate)
+    reader = capture.FrameReader(ring, rate * SETTING.frame_duration_us // 1_000_000,
+                                 target_samples=rate // 100, hysteresis_samples=rate // 1000)
+    args = types.SimpleNamespace(depth=1, gain_db=0.0, seconds=0, stats_every=30.0, cis_grace_ms=1.5,
+                                 trace=False, keep_periods=20)
+    report = {}
+    right = session.earbuds[1]
+    asyncio.get_running_loop().call_later(0.3, lambda: asyncio.ensure_future(right.cis_link.disconnect()))
+    await asyncio.wait_for(play.stream_live(session, reader, args, report, stop=asyncio.Event()), 10)
+    assert report["cis_lost"] == ["right"]
+    assert right.cis_link.handle not in devices[0].cis_links
+    started = time.monotonic()
+    problems = await asyncio.wait_for(unicast.close_session(session), 10)
+    assert time.monotonic() - started < 3, problems  # no 5 s wait for the gone CIS
+    assert not any("right CIS disconnect" in p for p in problems), problems

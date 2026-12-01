@@ -486,8 +486,11 @@ class Service:
                     continue
                 if first_at is not None and time.monotonic() - first_at > SECOND_EARBUD_S:
                     break
+                if self._wake is not None:
+                    self._wake.clear()  # still listening: a request from before changed nothing here
                 try:
-                    connection = await link.connect_member(device, member, timeout=CONNECT_TRY_S)
+                    connection = await link.connect_member(device, member, timeout=CONNECT_TRY_S,
+                                                           interrupt=self._wake)
                 except (core.TimeoutError, core.ConnectionError, asyncio.TimeoutError, link.PeerLeft):
                     continue  # still in the case / off / gone again
                 except link.LostBond as error:

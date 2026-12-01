@@ -83,7 +83,7 @@ async def test_waits_for_both_then_streams_with_the_one_that_came(monkeypatch):
 
     device = types.SimpleNamespace(connections={})
 
-    async def connect_member(_device, member, timeout):
+    async def connect_member(_device, member, timeout, interrupt=None):
         attempts.append(member)
         await asyncio.sleep(0.01)
         if member == "left" and len(attempts) >= 3:  # out of the case on the 2nd round

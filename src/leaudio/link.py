@@ -175,7 +175,9 @@ async def _open_card_transport(options: LinkOptions, retry: bool) -> Any:
     ) from last
 
 
-async def connect_bounded(device: Device, address: hci.Address, timeout: float) -> Connection:
+async def connect_bounded(
+    device: Device, address: hci.Address, timeout: float, interrupt: asyncio.Event | None = None
+) -> Connection:
     """device.connect() that gives up after about `timeout` in every case.
 
     When the keystore has the peer's IRK, Bumble (c58b8f6, connect_le) first
@@ -185,7 +187,8 @@ async def connect_bounded(device: Device, address: hci.Address, timeout: float) 
     forever. That scan is safe to cancel (it stops scanning when it ends).
     The Create Connection is not (the controller would go on connecting,
     earbuds_info.connect_and_secure), so this cancels only while Bumble is
-    still scanning and leaves the rest to Bumble's own timeout.
+    still scanning and leaves the rest to Bumble's own timeout. `interrupt`
+    (set by a request from the tray) gives up the same way, at once.
     """
     loop = asyncio.get_running_loop()
     attempt = asyncio.ensure_future(device.connect(address, timeout=timeout))
@@ -195,7 +198,8 @@ async def connect_bounded(device: Device, address: hci.Address, timeout: float) 
             done, _ = await asyncio.wait({attempt}, timeout=0.1)
             if done:
                 return attempt.result()
-            if loop.time() >= give_up and device.is_scanning and not device.is_le_connecting:
+            stop = loop.time() >= give_up or (interrupt is not None and interrupt.is_set())
+            if stop and device.is_scanning and not device.is_le_connecting:
                 attempt.cancel()
                 await asyncio.wait({attempt})
                 if attempt.cancelled():
@@ -206,14 +210,16 @@ async def connect_bounded(device: Device, address: hci.Address, timeout: float) 
         raise
 
 
-async def connect_member(device: Device, member: str, timeout: float = 20) -> Connection:
+async def connect_member(
+    device: Device, member: str, timeout: float = 20, interrupt: asyncio.Event | None = None
+) -> Connection:
     """Connect and encrypt one bonded earbud. Raises core.TimeoutError if it
     does not show up within about `timeout`, LostBond if we have no bond or it
     refuses ours, PeerLeft if the link drops while encrypting."""
     address = parse_member(member)
     if device.keystore is None or await device.keystore.get(str(address)) is None:
         raise LostBond(member, "no bond stored")
-    connection = await connect_bounded(device, address, timeout)
+    connection = await connect_bounded(device, address, timeout, interrupt)
     reasons: list[int] = []
 
     def on_disconnection(reason: int) -> None:
@@ -244,6 +250,9 @@ async def connect_member(device: Device, member: str, timeout: float = 20) -> Co
 
 
 async def disconnect_quietly(connection: Connection) -> None:
+    device = getattr(connection, "device", None)
+    if device is not None and connection.handle not in device.connections:
+        return  # already gone: asking the controller only earns a warning
     try:
         await asyncio.wait_for(connection.disconnect(), 5)
     except Exception:  # noqa: BLE001 - already gone or the card is going away

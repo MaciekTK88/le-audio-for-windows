@@ -140,7 +140,7 @@ async def test_an_earbud_that_lost_our_bond_is_skipped(monkeypatch, tmp_path):
     attempts = []
     device = types.SimpleNamespace(connections={})
 
-    async def connect_member(_device, member, timeout):
+    async def connect_member(_device, member, timeout, interrupt=None):
         attempts.append(member)
         if member == RIGHT:
             raise link.LostBond(member, "PIN or key missing")
@@ -166,7 +166,7 @@ async def test_other_refusals_are_tried_again(monkeypatch, tmp_path):
     attempts = []
     device = types.SimpleNamespace(connections={})
 
-    async def connect_member(_device, member, timeout):
+    async def connect_member(_device, member, timeout, interrupt=None):
         attempts.append(member)
         await asyncio.sleep(0.01)
         if len(attempts) < 3:
@@ -211,3 +211,46 @@ async def test_all_headphones_refused_says_pair_again(monkeypatch, tmp_path):
     asyncio.get_running_loop().call_later(0.1, svc.request_stop)
     await asyncio.wait_for(svc._serve_card(None, None, None), 5)
     assert svc.status.state == "setup" and "Pair Buds again" in svc.status.text
+
+
+async def test_a_request_from_the_tray_stops_the_resolution_scan_at_once():
+    async def scan_forever(device, address, timeout):
+        device.is_scanning = True
+        try:
+            await asyncio.Event().wait()
+        finally:
+            device.is_scanning = False
+
+    interrupt = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.2, interrupt.set)
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(core.TimeoutError):
+        await link.connect_bounded(FakeDevice(scan_forever), hci.Address("AA:AA:AA:AA:AA:01"), 60, interrupt)
+    assert asyncio.get_running_loop().time() - started < 2
+
+
+async def test_waiting_for_headphones_in_their_case_lets_requests_through(monkeypatch, tmp_path):
+    """Seen 2026-12-01: earbuds in the case, tray "Waiting for ...", and Card
+    mode did nothing. Mode, pairing, Bluetooth off and quit go through now."""
+    monkeypatch.setattr(service, "CONNECT_TRY_S", 60.0)
+
+    async def connect_member(_device, member, timeout, interrupt=None):  # Bumble scanning, nobody there
+        if interrupt is None:
+            await asyncio.sleep(timeout)
+        else:
+            await asyncio.wait_for(interrupt.wait(), timeout)
+        raise core.TimeoutError()
+
+    monkeypatch.setattr(link, "connect_member", connect_member)
+    buds = [headphones.Headphones("Buds", [LEFT, RIGHT])]
+    device = types.SimpleNamespace(connections={})
+    requests = [lambda svc: svc._do_mode("windows"), lambda svc: svc._do_start_pairing(),
+                lambda svc: svc._do_bluetooth(False), lambda svc: svc._do_stop()]
+    for request in requests:
+        svc = new_service(tmp_path)
+        svc._wake.set()  # left over from before: must not end the wait by itself
+        waiting = asyncio.ensure_future(svc._wait_for_earbuds(device, buds))
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+        request(svc)
+        assert await asyncio.wait_for(waiting, 2) == []

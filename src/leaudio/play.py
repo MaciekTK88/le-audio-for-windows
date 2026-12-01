@@ -80,10 +80,24 @@ async def stream_live(
     next_stats = started + args.stats_every
     period_start = started
     late_done = [0 for _ in pacers]
+    # An earbud put back into its case drops its CIS about a second before its
+    # ACL link; sending on meanwhile only made Bumble warn every 30 ms ("no ISO
+    # link for connection handle"), so the stream ends with the first CIS gone.
+    lost: list[str] = []
+
+    def cis_lost(side: str) -> Any:
+        def on_disconnection(reason: int) -> None:
+            lost.append(side)
+            logger.info("CIS to the %s earbud gone (reason 0x%02x): ending the stream", side, reason)
+        return on_disconnection
+
+    watched = [(e.cis_link, cis_lost(e.side)) for e in earbuds if e.cis_link is not None]
+    for link, handler in watched:
+        link.on(link.EVENT_DISCONNECTION, handler)
     try:
         while (deadline is None or time.perf_counter() < deadline) and not (
             stop is not None and stop.is_set()
-        ):
+        ) and not lost:
             if on_tick is not None:
                 await on_tick(time.perf_counter(), reader, pacers)
             await group.wait_room()
@@ -136,17 +150,21 @@ async def stream_live(
                 task.add_done_callback(background.discard)
     finally:
         unicast.end_realtime_hints()  # the tray goes on idling in this process
+        for link, handler in watched:
+            link.remove_listener(link.EVENT_DISCONNECTION, handler)
+        if lost:
+            report["cis_lost"] = lost
         if sync is not None:
             sync_task.cancel()
             report["sync"] = sync.snapshot()
         report["totals"] = reader.total.snapshot_and_reset(frame_ms, rate / 1000)
         report["totals"]["missed_slots"] = missed_slots(
             time.perf_counter() - started, report["totals"]["frames"], frame_ms)
-        for task in list(background):
-            try:
-                await task
-            except Exception:  # noqa: BLE001 - statistics only
-                pass
+        # Statistics only, and the in-step check was cancelled just above:
+        # their errors and that CancelledError are results here, not ours to
+        # raise (a raised one ended every two-earbud stream as a failure).
+        # Our own cancellation still cancels this gather and goes up.
+        await asyncio.gather(*background, return_exceptions=True)
         if tracer is not None:
             report["trace"] = tracer.explain(frame_ms)
             trace.print_explanation(report["trace"])
