@@ -33,9 +33,12 @@ AX211, Windows 11) with one pair of earbuds (Technics EAH-AZ100).
   device is in use, the switch changes nothing and says what to stop.
 - **Setup guide** in the tray for the one-time steps (Zadig, Intel's
   firmware, a sound output, pairing), Start menu entry and desktop shortcut.
-- **Windows installer** build (`scripts/build_app.ps1`, Inno Setup, per
-  machine in Program Files). Not attached to this release yet: its install
-  and uninstall still need a real-world test.
+- **Windows installer** (`LE-Audio-for-Windows-0.1.0-setup.exe`, attached to
+  the release): brings its own Python, installs per machine in Program Files,
+  updates in place, and uninstalls from *Settings > Apps* (it offers to give
+  the card back to Windows Bluetooth and to delete your data). Tested on the
+  developer's PC: install, update over an existing install, uninstall. Not
+  code-signed yet. Built with `scripts/build_app.ps1` (Inno Setup).
 - **Command-line tools** for experiments: `leaudio-card-info`,
   `leaudio-earbuds-info`, `leaudio-tone`, `leaudio-play`, `leaudio-latency`,
   `leaudio-card-mode`.

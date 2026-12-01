@@ -59,19 +59,18 @@ Bluetooth card and runs LE Audio itself, in user space, with Google's
 - **Tested with one pair of earbuds.** Stereo headsets (both channels in one
   device) are supported in the code but have only been tested against
   simulated devices.
-- **No release yet:** the installer builds and its parts are tested, but the
-  install and uninstall themselves still need a real-world run.
 
 ## Install
 
-**With the installer (recommended):** run
+**With the installer (recommended):** download
 `LE-Audio-for-Windows-<version>-setup.exe` from the
-[Releases](https://github.com/MaciekTK88/le-audio-for-windows/releases) page.
-A setup guide in the tray then walks you through the one-time steps: the
-WinUSB driver (Zadig), Intel's firmware, a sound output and pairing. Details:
-[docs/INSTALL.md](docs/INSTALL.md). There is no release yet; until then,
-build the installer yourself (`scripts\build_app.ps1`, see the end of
-INSTALL.md) or run from source.
+[latest release](https://github.com/MaciekTK88/le-audio-for-windows/releases)
+and run it. It brings its own Python; nothing else needs to be installed
+first. The installer is not code-signed yet, so Windows SmartScreen may say
+"Windows protected your PC": *More info > Run anyway*. A setup guide in the
+tray then walks you through the one-time steps: the WinUSB driver (Zadig),
+Intel's firmware, a sound output and pairing. Uninstall it from *Settings >
+Apps* like any other app. Details: [docs/INSTALL.md](docs/INSTALL.md).
 
 **From source (developers):**
 
