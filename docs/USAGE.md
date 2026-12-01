@@ -119,14 +119,24 @@ at a time. Tray menu > **Card mode**:
   icon turns purple; a left click opens Windows' Bluetooth settings. The AZ100
   can connect here too, as an ordinary (not low-latency) Bluetooth headset.
 
-A switch takes 2–7 s (plus about 15 s until the AZ100 plays). The very first
-switch asks for admin rights once: it registers two scheduled tasks
-(`\AZ100\` in Task Scheduler) so later switches need no prompt.
-`leaudio-card-mode remove-setup` removes them again; `leaudio-card-mode status`
-shows the mode and the drivers Windows has for the card.
+A switch takes 2–7 s (plus about 15 s until the AZ100 plays). Installing a
+driver needs admin rights, so when you run the app from source (this guide)
+**every switch asks for admin rights** (a UAC prompt). Only the installed app
+in Program Files ([INSTALL.md](INSTALL.md)) switches without a prompt after
+the first one: it registers two scheduled tasks for that, which run its own
+copy of Python with admin rights. A source checkout never gets them: its code
+and `.venv` are in your user folders, so any program running as you could
+change what such a task runs and get admin rights without a prompt. Older
+versions did register them for a checkout (`\AZ100\` or
+`\LE Audio for Windows\` in Task Scheduler); the next switch from a checkout
+removes them, or `leaudio-card-mode remove-setup` does. `leaudio-card-mode
+status` shows the mode, whether prompt-free switching is set up, and the
+drivers Windows has for the card.
 
 Only the Bluetooth card (USB 8087:0033) is ever touched, and only with the
 two drivers it already has (Intel's and the WinUSB one Zadig made).
 
 If a switch ends with "Restart Windows to finish", restart: the switch
-completes during the restart. The log is `reports/card-mode.log`.
+completes during the restart. The log is `reports/card-mode.log` in the
+checkout (the installed app: `card-mode\card-mode.log` in its folder in
+Program Files).

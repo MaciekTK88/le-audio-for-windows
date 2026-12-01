@@ -104,7 +104,7 @@ def test_uninstall_clean_up(monkeypatch, tmp_path):
     calls = []
     data = tmp_path / "data"
     (data / "state").mkdir(parents=True)
-    monkeypatch.setattr(paths, "DATA_DIR", data)
+    monkeypatch.setattr(uninstall, "user_data_dir", lambda: data)
     monkeypatch.setattr(tray, "request_quit", lambda: calls.append("quit") or True)
     monkeypatch.setattr(card_mode, "current_mode", lambda: "le")
     monkeypatch.setattr(card_mode, "install_mode", lambda mode: calls.append(mode) or {"driver": "Intel"})

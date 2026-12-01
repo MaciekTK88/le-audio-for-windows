@@ -73,7 +73,8 @@ INSTALL.md) or run from source.
    `.venv\Scripts\leaudio-fetch-firmware`
 5. Set up a sound output for the headphones (VB-CABLE recommended) and start
    the tray app: [docs/USAGE.md](docs/USAGE.md). Pair your headphones from the
-   tray menu.
+   tray menu. Run from source, every *Card mode* switch asks for admin rights;
+   only the installed app switches without a prompt (USAGE.md says why).
 
 ## Safety and undoing it
 

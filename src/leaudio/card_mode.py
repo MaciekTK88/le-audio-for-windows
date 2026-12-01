@@ -14,9 +14,15 @@ DiInstallDevice), limited to USB 8087:0033: the code refuses any other
 device and any package that is not one of those two kinds. Nothing is
 written to the card.
 
-Installing a driver needs admin rights. `setup` (one UAC prompt) registers
-two scheduled tasks that run the switch elevated; afterwards leaudio-tray
-switches with one click. Without the tasks, each switch asks for UAC.
+Installing a driver needs admin rights, so each switch asks for them (UAC).
+Only the installed app, in a folder that only administrators can change
+(`acl.install_protected`, normally Program Files), registers two scheduled
+tasks at its first switch that run the switch elevated without a prompt.
+Anyone can start those tasks, so whatever they run must be out of the
+user's reach: a developer checkout (code and .venv in the user's folders)
+never gets them, and its elevated switch removes tasks an older version
+registered for it. The elevated side writes its log and result only to
+`paths.ADMIN_DIR`, next to the code it runs.
 """
 
 from __future__ import annotations
@@ -34,8 +40,8 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
-from leaudio import driver_check, earbuds_info
-from leaudio.paths import APP_DIR, CARD_PID, CARD_VID, REPORTS_DIR
+from leaudio import acl, driver_check, earbuds_info
+from leaudio.paths import ADMIN_DIR, APP_DIR, CARD_PID, CARD_VID, PACKAGED, write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +53,11 @@ MODES = {
 TASK_PATH = "\\LE Audio for Windows\\"
 OLD_TASK_PATHS = ("\\AZ100\\",)  # before the rename (2026-12-01); they ran az100.card_mode
 TASK_NAMES = {"le": "Card mode LE Audio", "windows": "Card mode Windows Bluetooth"}
-RESULT_PATH = REPORTS_DIR / "card-mode.json"
-LOG_PATH = REPORTS_DIR / "card-mode.log"
-# Set when switching to LE Audio: link.card() then restarts the card into its
-# bootloader once, so our firmware replaces the one Intel's driver loaded.
+RESULT_PATH = ADMIN_DIR / "card-mode.json"
+LOG_PATH = ADMIN_DIR / "card-mode.log"
+# Set (by the user's side, before it asks for LE Audio mode): link.card() then
+# restarts the card into its bootloader once, so our firmware replaces the
+# one Intel's driver loaded.
 RELOAD_FIRMWARE_FLAG = earbuds_info.STATE_DIR / "reload-firmware"
 
 
@@ -417,9 +424,6 @@ def install_mode(mode: str) -> dict[str, Any]:
             details = "started by DiInstallDevice"
     finally:
         card.close()
-    if mode == "le":
-        RELOAD_FIRMWARE_FLAG.parent.mkdir(parents=True, exist_ok=True)
-        RELOAD_FIRMWARE_FLAG.write_text("switched from Windows Bluetooth\n", encoding="utf-8")
     return {"mode": mode, "driver": f"{option.provider} {option.version} ({option.inf_name})",
             "reboot_needed": reboot, "details": details}
 
@@ -454,26 +458,43 @@ def _powershell(script: str, **env: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def tasks_installed() -> bool:
-    """Whether both switch tasks exist and run this copy's Python. A
-    developer checkout and the packaged app register the same task names;
-    a task that runs the other copy does not count, so the next switch
-    registers them again for this one (one UAC prompt)."""
+def tasks_allowed() -> tuple[bool, str]:
+    """Whether prompt-free switching (the scheduled tasks) is safe for this
+    copy: only the installed app, in a folder that only administrators can
+    change. Else (False, why), and every switch asks for admin rights."""
+    if not PACKAGED:
+        return False, "a developer checkout (its code and .venv can be changed without admin rights)"
+    return acl.install_protected(APP_DIR)
+
+
+def _task_executables() -> list[str]:
     result = _powershell(
         "Get-ScheduledTask -TaskPath $env:AZ_PATH -ErrorAction SilentlyContinue | "
         "ForEach-Object { $_.Actions | ForEach-Object { $_.Execute } }",
         AZ_PATH=TASK_PATH)
-    return tasks_run_this_python(result.stdout.splitlines(), pythonw())
+    return [line.strip().strip('"') for line in result.stdout.splitlines() if line.strip()]
+
+
+def _same_file(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def tasks_installed() -> bool:
+    """Whether both switch tasks exist and run this copy's Python. A
+    developer checkout and the packaged app register the same task names;
+    a task that runs another copy does not count, so the next switch
+    registers them again for this one (one UAC prompt)."""
+    return tasks_run_this_python(_task_executables(), pythonw())
 
 
 def tasks_run_this_python(executables: list[str], python: str) -> bool:
     found = [line.strip().strip('"') for line in executables if line.strip()]
-    return len(found) >= len(TASK_NAMES) and all(
-        os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(python)) for path in found)
+    return len(found) >= len(TASK_NAMES) and all(_same_file(path, python) for path in found)
 
 
 def install_tasks() -> None:
-    """Elevated: two on-demand tasks that run the switch with highest privileges."""
+    """Elevated: two on-demand tasks that run the switch with highest
+    privileges. Only through setup_tasks(), which checks that they may exist."""
     script = (
         "$p = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" "
         "-LogonType Interactive -RunLevel Highest; "
@@ -494,8 +515,36 @@ def install_tasks() -> None:
     _remove_task_folders(OLD_TASK_PATHS)  # the old ones would run a module that no longer exists
 
 
+def setup_tasks(for_sid: str | None) -> str:
+    """Elevated: register the tasks if this copy may have them (tasks_allowed)
+    and the account that accepted the prompt is the one that asked (`for_sid`):
+    with a standard account an administrator types their password into the
+    prompt, and tasks for that administrator would not switch for the user.
+    Otherwise remove the ones an older version registered for this copy."""
+    allowed, why = tasks_allowed()
+    if not allowed:
+        remove_tasks_of_this_copy()
+        return f"no prompt-free switching: {why}"
+    if for_sid is None or for_sid != acl.current_user_sid():
+        return ("no prompt-free switching: the administrator who accepted the prompt is not the user "
+                "who asked, so each switch asks for admin rights")
+    install_tasks()
+    return "registered the switch tasks"
+
+
 def remove_tasks() -> None:
     _remove_task_folders((TASK_PATH, *OLD_TASK_PATHS))
+
+
+def remove_tasks_of_this_copy() -> None:
+    """Elevated, for a copy that must not have tasks (a checkout): remove the
+    tasks that run its Python (registered by an older version) and the
+    pre-rename ones, which ran a checkout too."""
+    if any(_same_file(path, pythonw()) for path in _task_executables()):
+        logger.info("removing the switch tasks of this copy (%s)", APP_DIR)
+        remove_tasks()
+    else:
+        _remove_task_folders(OLD_TASK_PATHS)
 
 
 def _remove_task_folders(paths: tuple[str, ...]) -> None:
@@ -515,38 +564,57 @@ def run_task(mode: str) -> None:
 # --- Requests from the user side ---------------------------------------------------
 
 def _write_result(result: dict[str, Any]) -> None:
-    RESULT_PATH.parent.mkdir(parents=True, exist_ok=True)
     result["time"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    RESULT_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    write_text_atomic(RESULT_PATH, json.dumps(result, indent=2))
 
 
 def _read_result(since: float) -> dict[str, Any] | None:
+    """The elevated side's result if written after `since`. Windows stamps
+    file times with a coarse clock (up to ~16 ms behind time.time()), so a
+    result written right away can look older: one second of slack."""
     try:
-        if RESULT_PATH.stat().st_mtime < since:
+        if RESULT_PATH.stat().st_mtime < since - 1.0:
             return None
         return json.loads(RESULT_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
 
+def mark_reload_firmware() -> None:
+    """Ask link.card() to restart the card into its bootloader once. The
+    user's side writes this, before it asks for LE Audio mode."""
+    try:
+        write_text_atomic(RELOAD_FIRMWARE_FLAG, "switched from Windows Bluetooth\n")
+    except OSError as error:
+        logger.warning("could not write %s: %r", RELOAD_FIRMWARE_FLAG, error)
+
+
 def request(mode: str, timeout: float = 45.0) -> str:
     """Switch the card to `mode` (from a normal, unelevated process).
 
-    Uses the scheduled task if `setup` was done, else one UAC prompt (which
-    also does the setup, so the next switch needs none). Waits until Windows
-    reports the new driver. Returns a message; raises ModeError.
+    Uses the scheduled task if this copy may have one (tasks_allowed) and it
+    is registered; else one UAC prompt, which for such a copy also registers
+    the tasks, so the next switch needs none. Waits until Windows reports the
+    new driver. Returns a message; raises ModeError.
     """
     if mode not in MODES:
         raise ModeError(f"unknown mode {mode!r}")
     if current_mode() == mode:
         return f"Already in {MODES[mode]} mode"
+    if mode == "le":
+        mark_reload_firmware()
     started = time.time()
     if is_admin():
         _switch_here(mode)
-    elif tasks_installed():
-        run_task(mode)
     else:
-        run_elevated(["setup-and-switch", mode])
+        allowed, why = tasks_allowed()
+        if allowed and tasks_installed():
+            run_task(mode)
+        else:
+            if not allowed:
+                logger.info("switching with an admin prompt: %s", why)
+            command = "setup-and-switch" if allowed else "switch"
+            run_elevated([command, mode, "--for-sid", acl.current_user_sid()])
     while time.time() - started < timeout:
         time.sleep(1.0)
         result = _read_result(started)
@@ -555,6 +623,8 @@ def request(mode: str, timeout: float = 45.0) -> str:
         if current_mode() == mode:
             note = " Restart Windows to finish." if result and result.get("reboot_needed") else ""
             return f"Switched to {MODES[mode]}.{note}"
+        if result is not None and result.get("reboot_needed"):
+            return f"The driver for {MODES[mode]} is installed; restart Windows to finish the switch."
     raise ModeError(f"the card did not switch to {MODES[mode]} within {timeout:.0f} s "
                     f"(log: {LOG_PATH})")
 
@@ -568,7 +638,8 @@ def _switch_here(mode: str) -> None:
 
 
 def _setup_logging() -> None:
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    """The elevated side's log, in ADMIN_DIR (next to the code it runs)."""
+    ADMIN_DIR.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(filename=LOG_PATH, level=logging.INFO, encoding="utf-8",
                         format="%(asctime)s %(levelname)s %(message)s")
 
@@ -578,32 +649,54 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("command", choices=["status", "le", "windows", "setup", "remove-setup",
                                             "switch", "setup-and-switch"])
     parser.add_argument("mode", nargs="?", choices=sorted(MODES))
+    parser.add_argument("--for-sid", help=argparse.SUPPRESS)  # the account that asked for the setup
     args = parser.parse_args(argv)
-    _setup_logging()
+    elevated_side = args.command in ("switch", "setup-and-switch") or (
+        args.command in ("setup", "remove-setup") and is_admin())
+    if elevated_side:
+        _setup_logging()
+    else:
+        logging.basicConfig(level=logging.WARNING, format="%(message)s")
     if args.command in ("switch", "setup-and-switch"):  # the elevated side
         if args.mode is None:
             parser.error("switch needs a mode")
-        if args.command == "setup-and-switch":
-            try:
-                install_tasks()
-            except Exception:  # noqa: BLE001 - the switch itself still matters more
-                logger.exception("setup failed")
+        try:
+            if args.command == "setup-and-switch":
+                logger.info("setup: %s", setup_tasks(args.for_sid))
+            elif not PACKAGED:
+                remove_tasks_of_this_copy()
+        except Exception:  # noqa: BLE001 - the switch itself still matters more
+            logger.exception("setting up the switch tasks failed")
         _switch_here(args.mode)
         return
     if args.command == "status":
         mode = current_mode()
+        allowed, why = tasks_allowed()
         print(f"Mode: {MODES.get(mode or '', 'unknown (' + driver_check.read_state().kind + ')')}")
-        print(f"One-click switching set up: {tasks_installed()}")
+        print(f"Prompt-free switching: {'set up' if allowed and tasks_installed() else 'not set up'}"
+              f"{'' if allowed else f' (not for this copy: {why})'}")
         for option in describe_options()["options"]:
             print(f"  {option['provider']:<18} {option['version']:<14} class={option['inf_class']} "
                   f"winusb={option['winusb']}  {option['inf_path']}")
         return
-    if args.command in ("setup", "remove-setup"):
-        if not is_admin():
-            run_elevated([args.command])
-            print("Asked Windows for admin rights; accept the prompt.")
+    if args.command == "setup":
+        if is_admin():
+            print(setup_tasks(args.for_sid or acl.current_user_sid()))
             return
-        install_tasks() if args.command == "setup" else remove_tasks()
+        allowed, why = tasks_allowed()
+        if not allowed:
+            print(f"Prompt-free switching is only for the installed app (Program Files): {why}. "
+                  "Each switch asks for admin rights instead.", file=sys.stderr)
+            sys.exit(1)
+        run_elevated(["setup", "--for-sid", acl.current_user_sid()])
+        print("Asked Windows for admin rights; accept the prompt.")
+        return
+    if args.command == "remove-setup":
+        if is_admin():
+            remove_tasks()
+        else:
+            run_elevated(["remove-setup"])
+            print("Asked Windows for admin rights; accept the prompt.")
         return
     try:
         print(request(args.command))

@@ -26,6 +26,7 @@ import ctypes
 import logging
 import os
 import shutil
+import stat
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -41,6 +42,17 @@ MB_YESNO, MB_ICONQUESTION, MB_DEFBUTTON2, IDYES = 0x4, 0x20, 0x100, 6
 def ask(text: str, default_no: bool = False) -> bool:
     flags = MB_YESNO | MB_ICONQUESTION | (MB_DEFBUTTON2 if default_no else 0)
     return ctypes.windll.user32.MessageBoxW(None, text, TITLE, flags) == IDYES
+
+
+def user_data_dir() -> Path:
+    """The installed app's data folder of the account running the
+    uninstaller, from Windows' known folder. Not paths.DATA_DIR: that follows
+    LEAUDIO_DATA_DIR and LOCALAPPDATA, and an environment variable any
+    program of the user can set must not decide what an admin process
+    deletes. (With a standard account, the administrator who accepted the
+    prompt runs this: then it is that administrator's folder, and the user's
+    own data stays; docs/INSTALL.md.)"""
+    return paths.local_app_data() / paths.APP_NAME
 
 
 def run(silent: bool, ask: Callable[[str, bool], bool] = ask) -> list[str]:
@@ -76,14 +88,18 @@ def run(silent: bool, ask: Callable[[str, bool], bool] = ask) -> list[str]:
     step("shortcuts", lambda: ", ".join(str(p) for p in autostart.remove_shortcuts(paths.APP_DIR)) or None)
 
     def data() -> str | None:
-        if silent or not paths.DATA_DIR.is_dir() or paths.DATA_DIR.resolve() == paths.REPO_ROOT.resolve():
+        target = user_data_dir()
+        if silent or not target.is_dir():
             return None
+        if os.path.islink(target) or (os.stat(target, follow_symlinks=False).st_file_attributes
+                                      & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return f"left {target} (it is a link)"
         question = (f"Also delete your settings, paired headphones and the downloaded firmware?\n\n"
-                    f"{paths.DATA_DIR}\n\nKeep them if you will install the app again.")
+                    f"{target}\n\nKeep them if you will install the app again.")
         if not ask(question, True):
             return None
-        shutil.rmtree(paths.DATA_DIR)
-        return f"deleted {paths.DATA_DIR}"
+        shutil.rmtree(target)
+        return f"deleted {target}"
 
     step("data", data)
     return done

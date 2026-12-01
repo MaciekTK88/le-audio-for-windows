@@ -59,11 +59,54 @@ FIRMWARE_DIR = DATA_DIR / "firmware"
 REPORTS_DIR = DATA_DIR / "reports"
 STATE_DIR = DATA_DIR / "state"
 
+
+def admin_dir(packaged: bool = PACKAGED) -> pathlib.Path:
+    """Where the elevated card-mode switch writes its log and result: next to
+    the code it runs (the install folder, which only administrators can
+    change), never a folder the user or an environment variable picks, so an
+    admin process cannot be pointed at other files. A checkout: its reports/."""
+    return APP_DIR / "card-mode" if packaged else REPO_ROOT / "reports"
+
+
+ADMIN_DIR = admin_dir()
+
 # Intel AX211 Bluetooth card. Always open it by VID:PID, never by device index,
 # so nothing else can be opened by mistake.
 CARD_VID = 0x8087
 CARD_PID = 0x0033
 CARD_TRANSPORT = f"usb:{CARD_VID:04X}:{CARD_PID:04X}"
+
+
+def write_text_atomic(path: pathlib.Path, text: str) -> None:
+    """Write `text` (UTF-8) to `path` through a temporary file and a rename,
+    so a crash or shutdown in the middle never leaves half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        temp.write_text(text, encoding="utf-8")
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def local_app_data() -> pathlib.Path:
+    """The account's own LocalAppData folder from Windows (not from an
+    environment variable, which any program of the user can change)."""
+    import ctypes
+    import uuid
+    from ctypes import wintypes
+
+    folder_id = ctypes.create_string_buffer(uuid.UUID("F1B32785-6FBA-4FCF-9D55-7B8E7F157091").bytes_le, 16)
+    shell32 = ctypes.WinDLL("shell32")
+    shell32.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
+                                             ctypes.POINTER(ctypes.c_wchar_p)]
+    result = ctypes.c_wchar_p()
+    if shell32.SHGetKnownFolderPath(ctypes.byref(folder_id), 0, None, ctypes.byref(result)) != 0:
+        raise OSError("SHGetKnownFolderPath(LocalAppData) failed")
+    try:
+        return pathlib.Path(result.value)
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(result)
 
 
 def use_project_firmware_dir() -> None:

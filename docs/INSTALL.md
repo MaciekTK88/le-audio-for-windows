@@ -23,7 +23,8 @@ headphones) in a few seconds, and back again.
    - The installer is not code-signed, so Windows SmartScreen may say
      "Windows protected your PC": click **More info > Run anyway**.
    - Windows asks for admin rights: the app goes to
-     `C:\Program Files\LE Audio for Windows` (see "Why Program Files" below).
+     `C:\Program Files\LE Audio for Windows` (always there, see "Why Program
+     Files" below).
 2. Leave **Start LE Audio for Windows** ticked on the last page. A
    headphones icon appears in the notification area (perhaps under the ^
    arrow), and the **setup guide** opens.
@@ -47,7 +48,11 @@ go. You can close it and open it again from the tray menu > **Setup guide...**.
       libusb-win32), click **Replace Driver**, wait for the success message.
 
    Afterwards the tray switches between LE Audio and Windows Bluetooth by
-   itself (*Card mode*; the first switch asks for admin rights once).
+   itself (*Card mode*; the first switch asks for admin rights once, later
+   ones need no prompt). On a standard (non-administrator) Windows account,
+   where an administrator types their password into that prompt, every
+   switch asks again: prompt-free switching is set up only for the account
+   that accepts the prompt itself.
 2. **Intel firmware.** Click **Read the licence and download**, read Intel's
    licence and **Accept and download** (about 17 MB from kernel.org's Linux
    firmware collection, the version the app was tested with). The firmware is
@@ -105,6 +110,12 @@ firmware stay.
    (`%LOCALAPPDATA%\LE Audio for Windows`). Keep them if you will install
    again.
 
+On a standard Windows account the uninstaller runs as the administrator who
+accepts its prompt, so steps 3 and 4 see that administrator's shortcuts and
+folder, not yours: delete your own `LE Audio for Windows` shortcut in
+`shell:startup` and the folder `%LOCALAPPDATA%\LE Audio for Windows` by hand
+if you want them gone.
+
 A silent uninstall (`unins000.exe /SILENT`) asks nothing: the card goes back
 to Windows Bluetooth, your data stays.
 
@@ -135,8 +146,14 @@ What other tools left behind, if you want it gone too (all need admin rights):
   with admin rights from a scheduled task. If that Python lived in a folder
   the user can write to, any program running as the user could change it and
   get admin rights without a prompt. In Program Files only administrators
-  can. The app's Python also ignores `PYTHONPATH` and the user's own
-  site-packages for the same reason.
+  can. The installer does not offer another folder, and the app checks the
+  permissions of its folder (and the folders above it) before it registers
+  or starts those tasks; if anyone but administrators could change a file,
+  each switch asks for admin rights instead. The app's Python also ignores
+  `PYTHONPATH` and the user's own site-packages for the same reason, and the
+  elevated switch writes its log only into the install folder
+  (`card-mode\`), never into a folder an environment variable could point
+  elsewhere.
 - **The driver step stays the user's.** Zadig is a well-known tool that shows
   exactly what it changes; the app never installs a driver for a device on
   its own.

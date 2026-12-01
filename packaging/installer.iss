@@ -26,7 +26,10 @@ AppVerName={#AppName} {#AppVersion}
 AppComments=Low-latency LE Audio headphones on Windows
 DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
-DisableDirPage=auto
+; Always Program Files: a folder elsewhere (C:\Apps, D:\...) usually lets every
+; user change files, and then the app would get no prompt-free card switches
+; (card_mode.tasks_allowed checks the folder's permissions at run time too).
+DisableDirPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -47,6 +50,10 @@ RestartApplications=no
 [InstallDelete]
 ; A new version replaces the whole runtime, so no package of the old one stays.
 Type: filesandordirs; Name: "{app}\python"
+
+[UninstallDelete]
+; Log and result of the elevated card-mode switch (paths.ADMIN_DIR).
+Type: filesandordirs; Name: "{app}\card-mode"
 
 [Files]
 Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
