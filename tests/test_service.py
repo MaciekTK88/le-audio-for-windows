@@ -299,3 +299,22 @@ def test_card_mode_and_driver_check_agree_on_windows_drivers(monkeypatch):
         assert card_mode.current_mode() == "windows"
         device = driver_check.PnpDevice("id", None, None, None, True, service_name, None, None)
         assert driver_check.classify([device]) == driver_check.WINDOWS_BT
+
+
+def test_the_tray_log_hides_most_of_each_bluetooth_address():
+    import logging
+
+    assert tray.mask_addresses("connected AA:BB:CC:DD:EE:0F/P and aa-bb-cc-dd-ee-01") == \
+        "connected XX:XX:XX:XX:EE:0F/P and XX-XX-XX-XX-ee-01"
+    text = r"USB\VID_8087&PID_0033 at 12:30:45.123"
+    assert tray.mask_addresses(text) == text  # not an address
+    formatter = tray._MaskingFormatter("%(message)s")
+    try:
+        raise ConnectionError("could not connect to AA:BB:CC:DD:EE:02")
+    except ConnectionError:
+        import sys
+
+        record = logging.LogRecord("x", logging.ERROR, __file__, 1, "pairing %s failed",
+                                   ("AA:BB:CC:DD:EE:01/P",), sys.exc_info())
+    text = formatter.format(record)
+    assert "AA:BB" not in text and "XX:XX:XX:XX:EE:01/P" in text and "XX:XX:XX:XX:EE:02" in text

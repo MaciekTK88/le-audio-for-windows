@@ -16,6 +16,7 @@ import io
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import threading
 import time
@@ -67,12 +68,33 @@ def saved_headphones_items(pystray: Any, saved: list[Any], forget: Any) -> list[
     return items
 
 
+_ADDRESS = re.compile(r"\b(?:[0-9A-Fa-f]{2}([:-])){5}([0-9A-Fa-f]{2})\b")
+
+
+def mask_addresses(text: str) -> str:
+    """Bluetooth addresses with all but the last two bytes hidden
+    ("AA:BB:CC:DD:EE:0F" -> "XX:XX:XX:XX:EE:0F"): enough to tell two earbuds
+    apart, not enough to identify someone's headphones. People attach this
+    log to public bug reports ("Open log")."""
+    def mask(match: re.Match[str]) -> str:
+        separator = match.group(1)
+        last_two = match.group(0)[-5:]
+        return separator.join(["XX"] * 4) + separator + last_two
+
+    return _ADDRESS.sub(mask, text)
+
+
+class _MaskingFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return mask_addresses(super().format(record))  # messages, tracebacks, Bumble's own lines
+
+
 def setup_logging() -> None:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     handler = logging.handlers.RotatingFileHandler(
         LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
     )
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setFormatter(_MaskingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
     root.addHandler(handler)
     root.setLevel(logging.INFO)
