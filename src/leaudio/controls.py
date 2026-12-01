@@ -115,20 +115,37 @@ class MediaControlServer(mcp.GenericMediaControlService):
         self.track_position_characteristic.value = (-1).to_bytes(4, "little", signed=True)
         self.device: Device | None = None
         self.commands: list[str] = []  # for the log and the tests
+        self.settle_s = 0.3  # the player's time to change state before we read it
+        self.pending: set[asyncio.Future[None]] = set()
+        self._order = asyncio.Lock()
 
     async def on_media_control_point(self, connection: Connection, data: bytes) -> None:
-        if not data:
-            return
-        opcode = data[0]
-        result = await self.media.command(opcode)
-        name = Op(opcode).name if opcode in Op.__members__.values() else f"0x{opcode:02x}"
-        self.commands.append(name)
-        logger.info("earbud button: %s -> %s", name, {1: "done", 2: "not supported", 3: "no player"}.get(result))
-        await connection.device.notify_subscriber(
-            connection, self.media_control_point_characteristic, value=bytes([opcode, result])
-        )
-        await asyncio.sleep(0.3)  # let the player change state, then tell the earbuds
-        await self.refresh()
+        """The earbud wrote the control point. Bumble sends the ATT Write
+        Response only when this returns, so it returns at once: the command,
+        its result notification (MCS: after the response) and the new Media
+        State follow in a task. Awaited here, a slow or failing player held
+        the response back, and a failure sent none at all, after which the
+        earbud may make no ATT request on that link for good."""
+        if data:
+            task = asyncio.ensure_future(self._run_command(connection, data[0]))
+            self.pending.add(task)
+            task.add_done_callback(self.pending.discard)
+
+    async def _run_command(self, connection: Connection, opcode: int) -> None:
+        async with self._order:  # two quick presses run in the order they came
+            try:
+                result = await self.media.command(opcode)
+                name = Op(opcode).name if opcode in Op.__members__.values() else f"0x{opcode:02x}"
+                self.commands.append(name)
+                logger.info("earbud button: %s -> %s", name,
+                            {1: "done", 2: "not supported", 3: "no player"}.get(result))
+                await connection.device.notify_subscriber(
+                    connection, self.media_control_point_characteristic, value=bytes([opcode, result])
+                )
+                await asyncio.sleep(self.settle_s)  # let the player change state, then tell the earbuds
+                await self.refresh()
+            except Exception as error:  # noqa: BLE001 - the next press or refresh tries again
+                logger.warning("media command 0x%02x failed: %r", opcode, error)
 
     async def refresh(self) -> None:
         state = await self.media.state()
