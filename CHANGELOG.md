@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to this project. Versions follow
+[Semantic Versioning](https://semver.org/); before 1.0, minor versions may
+change how things work.
+
+## [0.1.0] - 2026-12-01
+
+First public preview. **Experimental:** developed and tested on one PC (Intel
+AX211, Windows 11) with one pair of earbuds (Technics EAH-AZ100).
+
+### Added
+
+- **Low-latency LE Audio playback** of everything Windows plays: WASAPI
+  loopback capture, LC3 at 48 kHz with 7.5 ms frames (Google's liblc3), BAP
+  unicast to both earbuds of a pair (one CIS each) or to a stereo headset,
+  through Google's Bumble stack on the Intel card (WinUSB, firmware in RAM).
+  Measured: about 9 ms more than wired headphones on the same PC.
+- **Audio modes:** *Low latency* (default), *Balanced* (the headphones'
+  preferred settings) and *Most stable* (more retransmissions and buffer).
+- **Tray app:** connects the headphones when they come out of the case and
+  lets go when they go back, starts with Windows if you want, switches the
+  Windows default output to the headphones and back, shows the state in a
+  coloured headphones icon.
+- **Earbud buttons** (play/pause, next, previous) control Windows media
+  through the Media Control Profile.
+- **Pairing from the tray** (LE Secure Connections), earbud sets found by
+  their set identity (CSIS); several headphones can be saved, the first that
+  shows up plays.
+- **Card modes:** give the card back to Windows' own Bluetooth (for
+  Bluetooth Classic headphones, mice, phones) and take it back, in about 1-3 s
+  and without a reboot. Paired Windows devices stay set up. If a Bluetooth
+  device is in use, the switch changes nothing and says what to stop.
+- **Setup guide** in the tray for the one-time steps (Zadig, Intel's
+  firmware, a sound output, pairing), Start menu entry and desktop shortcut.
+- **Windows installer** build (`scripts/build_app.ps1`, Inno Setup, per
+  machine in Program Files). Not attached to this release yet: its install
+  and uninstall still need a real-world test.
+- **Command-line tools** for experiments: `leaudio-card-info`,
+  `leaudio-earbuds-info`, `leaudio-tone`, `leaudio-play`, `leaudio-latency`,
+  `leaudio-card-mode`.
+
+### Security
+
+- No kernel driver of our own; nothing is written to the card.
+- Admin rights only for the driver switch (UAC). Switching without a prompt
+  is set up only for an installed copy whose folder only administrators can
+  change.
+
+### Known limitations
+
+- Playback only: the headphones' microphone is not used yet.
+- Only the Intel AX211 (USB `8087:0033`) is supported so far.
+- Stereo headsets have only been tested against simulated devices.
+- While the app holds the card, Windows' own Bluetooth is off.
+
+[0.1.0]: https://github.com/MaciekTK88/le-audio-for-windows/releases/tag/v0.1.0
