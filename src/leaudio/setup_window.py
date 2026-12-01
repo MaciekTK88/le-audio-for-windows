@@ -1,4 +1,4 @@
-"""The tray's setup guide (tkinter, its own thread, like pair_window).
+"""The tray's setup guide (tkinter, in the UI thread: ui.py, like pair_window).
 
 The one-time steps a new user goes through, each with a live check:
 
@@ -26,7 +26,7 @@ import threading
 import webbrowser
 from typing import Any
 
-from leaudio import audio_output, card_mode, fetch_firmware, headphones, pair_window, paths
+from leaudio import audio_output, card_mode, fetch_firmware, headphones, pair_window, paths, ui
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +187,7 @@ def open_window(service: Any, checks: Checks | None = None) -> None:
     """Show the guide (returns at once; nothing happens if it is open)."""
     if not _open.acquire(blocking=False):
         return
-    threading.Thread(target=_run, args=(service, checks), name="leaudio-setup", daemon=True).start()
+    ui.call(_build, service, checks)
 
 
 def _guide_path() -> Any:
@@ -201,12 +201,13 @@ def _open_file(path: Any) -> None:
         subprocess.Popen(["notepad.exe", str(path)])  # noqa: S603, S607
 
 
-def _run(service: Any, first: Checks | None) -> None:  # noqa: C901 - one window
+def _build(app_root: Any, service: Any, first: Checks | None) -> None:  # noqa: C901 - one window
+    """In the UI thread: build the window; it lives until Close."""
     import tkinter as tk
     from tkinter import scrolledtext, ttk
 
     try:
-        root = tk.Tk()
+        root = tk.Toplevel(app_root)
         root.title("Set up LE Audio for Windows")
         root.geometry("640x700")
         root.minsize(520, 480)
@@ -217,7 +218,7 @@ def _run(service: Any, first: Checks | None) -> None:  # noqa: C901 - one window
             "You can close it and open it again from the tray icon's menu > Setup guide.")).pack(anchor="w")
         body = ttk.Frame(outer)
         body.pack(fill="both", expand=True, pady=8)
-        output_choice = tk.StringVar()
+        output_choice = tk.StringVar(root)
         results: queue.Queue[Checks] = queue.Queue()
         closing = threading.Event()
         recheck = threading.Event()
@@ -280,6 +281,8 @@ def _run(service: Any, first: Checks | None) -> None:  # noqa: C901 - one window
                     loaded.put(f"!Could not load the licence: {error}")
 
             def show_text() -> None:
+                if not dialog.winfo_exists():  # Cancel before the licence arrived
+                    return
                 try:
                     value = loaded.get_nowait()
                 except queue.Empty:
@@ -343,6 +346,8 @@ def _run(service: Any, first: Checks | None) -> None:  # noqa: C901 - one window
         last: list[Checks | None] = [None]
 
         def poll() -> None:
+            if closing.is_set():
+                return
             while True:
                 try:
                     last[0] = results.get_nowait()
@@ -355,9 +360,12 @@ def _run(service: Any, first: Checks | None) -> None:  # noqa: C901 - one window
             root.after(300, poll)
 
         def close() -> None:
+            if closing.is_set():
+                return
             closing.set()
             recheck.set()
             root.destroy()
+            _open.release()
 
         buttons = ttk.Frame(outer)
         buttons.pack(fill="x")
@@ -371,6 +379,7 @@ def _run(service: Any, first: Checks | None) -> None:  # noqa: C901 - one window
             results.put(first)
         threading.Thread(target=checker, name="leaudio-setup-check", daemon=True).start()
         root.after(100, poll)
-        root.mainloop()
-    finally:
+        root.lift()
+    except BaseException:
         _open.release()
+        raise

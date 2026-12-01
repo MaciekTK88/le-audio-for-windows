@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import faulthandler
 import io
 import logging
 import logging.handlers
@@ -23,7 +24,7 @@ import time
 import warnings
 from typing import Any
 
-from leaudio import autostart, card_mode, earbuds_info, pair_window, setup_window
+from leaudio import autostart, card_mode, earbuds_info, pair_window, setup_window, ui
 from leaudio.appicon import COLORS, icon_image  # noqa: F401 - also used by the tests
 from leaudio.paths import REPORTS_DIR
 from leaudio.service import AUDIO_MODES, Config, Service, Status
@@ -103,6 +104,16 @@ def setup_logging() -> None:
     warnings.filterwarnings("ignore", "Only for testing", FutureWarning)
     sys.stdout = _LogStream(logging.INFO)
     sys.stderr = _LogStream(logging.WARNING)
+    # A crash in native code (Tcl, a driver, ...) ends the process before
+    # logging can say anything; faulthandler writes every thread's Python
+    # stack to this file first (2026-12-01: a Tcl abort left no trace).
+    try:
+        crash_log = open(REPORTS_DIR / "leaudio-crash.log", "a", encoding="utf-8")  # noqa: SIM115 - open for life
+        crash_log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} started (pid {os.getpid()})\n")
+        crash_log.flush()
+        faulthandler.enable(crash_log, all_threads=True)
+    except OSError:
+        logger.exception("could not set up the crash log")
 
 
 def single_instance() -> Any:
@@ -305,6 +316,7 @@ def main(argv: list[str] | None = None) -> None:
                              name="leaudio-setup-check", daemon=True).start()
 
     icon.run(setup)
+    ui.stop()  # close the windows and free Tk in its own thread
     logger.info("stopped")
 
 

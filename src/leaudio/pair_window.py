@@ -1,4 +1,4 @@
-"""The tray's "Pair new headphones" window (tkinter, its own thread).
+"""The tray's "Pair new headphones" window (tkinter, in the UI thread: ui.py).
 
 It asks the service to pause streaming and list LE Audio devices in pairing
 mode (Service.start_pairing), shows them, and pairs the one the user picks
@@ -11,6 +11,8 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+from leaudio import ui
+
 _open = threading.Lock()  # one window at a time
 
 
@@ -18,15 +20,16 @@ def open_window(service: Any) -> None:
     """Show the window (returns at once; nothing happens if one is open)."""
     if not _open.acquire(blocking=False):
         return
-    threading.Thread(target=_run, args=(service,), name="leaudio-pairing", daemon=True).start()
+    ui.call(_build, service)
 
 
-def _run(service: Any) -> None:
+def _build(app_root: Any, service: Any) -> None:
+    """In the UI thread: build the window; it lives until Close."""
     import tkinter as tk
     from tkinter import ttk
 
     try:
-        root = tk.Tk()
+        root = tk.Toplevel(app_root)
         root.title("Pair new headphones")
         root.geometry("460x380")
         root.minsize(380, 300)
@@ -53,9 +56,15 @@ def _run(service: Any) -> None:
         def again() -> None:
             service.pairing_command("scan")
 
+        closed = [False]
+
         def close() -> None:
+            if closed[0]:
+                return
+            closed[0] = True
             service.pairing_command("stop")
             root.destroy()
+            _open.release()
 
         pair_button = ttk.Button(buttons, text="Pair", command=pair, state="disabled")
         pair_button.pack(side="left")
@@ -70,6 +79,8 @@ def _run(service: Any) -> None:
         shown: list[tuple[str, str]] = []
 
         def refresh() -> None:
+            if closed[0]:
+                return
             state = service.pairing_state
             if state is not None:
                 phase[0] = state.phase
@@ -93,6 +104,8 @@ def _run(service: Any) -> None:
 
         service.start_pairing()
         root.after(400, refresh)
-        root.mainloop()
-    finally:
+        root.lift()
+        root.focus_force()
+    except BaseException:
         _open.release()
+        raise
