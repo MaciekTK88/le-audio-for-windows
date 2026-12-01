@@ -247,7 +247,8 @@ class Service:
             self._release()  # the next stream captures the new device
 
     def _do_mode(self, mode: str) -> None:
-        if mode in card_mode.MODES and mode != self.mode:
+        # The same mode again finishes a half-done switch (driver set, old one still running).
+        if mode in card_mode.MODES and (mode != self.mode or card_mode.restart_pending()):
             self._pending_mode = mode
             self._release()
 

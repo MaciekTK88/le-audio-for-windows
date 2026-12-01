@@ -169,6 +169,11 @@ async def _open_card_transport(options: LinkOptions, retry: bool) -> Any:
             return await open_transport(options.transport)
         except (TransportInitError, usb1.USBError, ValueError) as error:
             last = error
+    if card_mode.restart_pending():
+        raise SetupError(
+            "The switch to LE Audio is not finished: Windows' own Bluetooth still runs on the card. "
+            "Tray menu > Card mode > LE Audio again, or restart Windows."
+        ) from last
     raise SetupError(
         f"Could not open the Bluetooth card ({options.transport}: {last!r}). Another program may be "
         "using it, for example a second copy of this app or one of its command-line tools."

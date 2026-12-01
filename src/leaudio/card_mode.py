@@ -12,10 +12,12 @@ the libwdi WinUSB package Zadig made, or Intel's newest Bluetooth package.
 This is Device Manager's "Let me pick from a list" (SetupAPI
 DiInstallDevice), limited to USB 8087:0033: the code refuses any other
 device and any package that is not one of those two kinds. Nothing is
-written to the card. Towards Windows Bluetooth the card is disabled first
-and enabled after the install, so the paired devices keep their device
-entries (`_windows_keep_entries`); if that fails, the card's device entry
-is uninstalled and Windows detects it again (`_windows_fresh`).
+written to the card. Both ways the card is disabled first and enabled
+after the install (`_switch_keeping_entries`): the paired devices keep
+their device entries, and if Windows refuses to stop its Bluetooth (a
+device in use) nothing changes. If a later step fails, the older ways run:
+towards Windows, uninstall the card's device entry and let Windows detect
+it again (`_windows_fresh`); else install on the running card.
 
 Installing a driver needs admin rights, so each switch asks for them (UAC).
 Only the installed app, in a folder that only administrators can change
@@ -70,6 +72,19 @@ class ModeError(Exception):
     pass
 
 
+class SwitchBlocked(ModeError):
+    """Windows refused to stop the card (someone uses it); nothing was changed."""
+
+
+BLOCKED_MESSAGES = {
+    "le": "Windows is still using a Bluetooth device on the card, for example headphones playing "
+          "audio. Stop the playback or disconnect that device in Windows' Bluetooth settings, then "
+          "switch again. Nothing was changed.",
+    "windows": "Another program is using the card, for example one of this app's command-line "
+               "tools. Close it, then switch again. Nothing was changed.",
+}
+
+
 def current_mode(state: driver_check.CardDriverState | None = None) -> str | None:
     """"le" (WinUSB), "windows" (Intel/BTHUSB) or None (absent or other driver)."""
     if state is None:
@@ -95,8 +110,10 @@ ERROR_NO_MORE_ITEMS = 259
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 # cfgmgr32
 CR_SUCCESS = 0
+CR_REMOVE_VETOED = 0x17
 CM_DISABLE_UI_NOT_OK = 0x4  # no veto dialog; without CM_DISABLE_PERSIST it ends at a reboot
 DN_STARTED = 0x8
+DN_NEED_RESTART = 0x100  # a new driver is set but the old one still runs (Windows wants a reboot)
 DN_HAS_PROBLEM = 0x400
 
 
@@ -199,6 +216,29 @@ def card_service() -> str | None:
         return buffer.value
     finally:
         api.SetupDiDestroyDeviceInfoList(handle)
+
+
+def restart_pending() -> bool:
+    """Whether a driver switch on the present card is half done: the new
+    driver is set, but Windows could not stop the old one (DN_NEED_RESTART).
+    `current_mode` then already names the new mode. No admin rights."""
+    try:
+        api = _setupapi()
+        handle = api.SetupDiGetClassDevsW(None, "USB", None, DIGCF_PRESENT | DIGCF_ALLCLASSES)
+        if handle in (None, INVALID_HANDLE_VALUE):
+            return False
+        try:
+            cards = _present_cards(api, handle)
+            if len(cards) != 1:
+                return False
+            flags, problem = wintypes.ULONG(0), wintypes.ULONG(0)
+            status = _cfgmgr().CM_Get_DevNode_Status(ctypes.byref(flags), ctypes.byref(problem),
+                                                     cards[0][1].DevInst, 0)
+            return status == CR_SUCCESS and bool(flags.value & DN_NEED_RESTART)
+        finally:
+            api.SetupDiDestroyDeviceInfoList(handle)
+    except OSError:
+        return False
 
 
 @dataclasses.dataclass
@@ -312,7 +352,8 @@ class _CardDevice:
         """(running without a problem, details) from the device node."""
         flags, problem = wintypes.ULONG(0), wintypes.ULONG(0)
         status = _cfgmgr().CM_Get_DevNode_Status(ctypes.byref(flags), ctypes.byref(problem), self.data.DevInst, 0)
-        running = status == CR_SUCCESS and bool(flags.value & DN_STARTED) and not flags.value & DN_HAS_PROBLEM
+        running = (status == CR_SUCCESS and bool(flags.value & DN_STARTED)
+                   and not flags.value & (DN_HAS_PROBLEM | DN_NEED_RESTART))
         return running, f"CONFIGRET {status:#x}, flags {flags.value:#x}, problem {problem.value}"
 
     def uninstall(self) -> bool:
@@ -417,23 +458,32 @@ def scan_for_hardware() -> None:
 KEEP_START_TIMEOUT_S = 20.0
 
 
-def _windows_keep_entries() -> dict[str, Any] | None:
-    """Windows mode on the same device entry: disable the card (until the next
-    reboot at most), install Intel's package on it, enable it again.
+def _switch_keeping_entries(mode: str) -> dict[str, Any] | None:
+    """Switch on the same device entry: disable the card (until the next
+    reboot at most), install the package for `mode` on it, enable it again.
 
-    The paired devices under the card (headphones, mouse, ...) keep their
-    device entries, so Windows only starts them again. After an uninstall
-    (`_windows_fresh`) Windows sets each of them up as a new device, with
-    Windows Update driver searches: 21-45 s on 2026-11-30/12-01, during which
-    adding a device in Windows' Bluetooth settings did not work (FINDINGS).
-    Returns None if any step fails; the card is enabled again, and the
-    caller uses `_windows_fresh`."""
+    - Towards Windows Bluetooth, the paired devices under the card
+      (headphones, mouse, ...) keep their device entries, so Windows only
+      starts them again. After an uninstall (`_windows_fresh`) Windows sets
+      each of them up as a new device, with Windows Update driver searches:
+      21-45 s on 2026-11-30/12-01, during which adding a device in Windows'
+      Bluetooth settings did not work (FINDINGS).
+    - Towards LE Audio, a Bluetooth device in use (headphones playing audio)
+      makes Windows refuse to stop its Bluetooth stack. DiInstallDevice on
+      the running card then set WinUSB but left Intel's stack running until a
+      reboot (2026-12-01 22:29, vetoed by the Bose's audio endpoint). The
+      disable asks first: refused means nothing changes (SwitchBlocked).
+
+    Returns None if a later step fails; the card is enabled again, and the
+    caller falls back to the older way."""
     card = _CardDevice()
     disabled = False
     try:
-        option = pick_option("windows", card.options)
+        option = pick_option(mode, card.options)
         status = card.disable()
         logger.info("keeping the device entries: disable %s -> CONFIGRET %#x", card.instance_id, status)
+        if status == CR_REMOVE_VETOED:
+            raise SwitchBlocked(BLOCKED_MESSAGES[mode])
         if status != CR_SUCCESS:
             return None
         disabled = True
@@ -450,13 +500,16 @@ def _windows_keep_entries() -> dict[str, Any] | None:
         while time.monotonic() < deadline:
             time.sleep(0.5)
             running, details = card.started()
-            if running and current_mode() == "windows":
+            if running and current_mode() == mode:
                 # Running without a problem: whatever DiInstallDevice said, no reboot is needed.
-                logger.info("Intel's driver runs on the same device entry (%s)", details)
-                return {"mode": "windows", "driver": f"{option.provider} {option.version} ({option.inf_name})",
+                logger.info("%s runs on the same device entry (%s)", option.provider, details)
+                return {"mode": mode, "driver": f"{option.provider} {option.version} ({option.inf_name})",
                         "reboot_needed": False, "details": "kept the device entries (disable, install, enable)"}
-        logger.warning("the card did not start on Intel's driver within %.0f s (%s)", KEEP_START_TIMEOUT_S, details)
+        logger.warning("the card did not start on %s within %.0f s (%s)", option.provider,
+                       KEEP_START_TIMEOUT_S, details)
         return None
+    except SwitchBlocked:
+        raise
     except (ModeError, OSError) as error:
         logger.warning("keeping the device entries did not work: %s", error)
         return None
@@ -497,13 +550,15 @@ def install_mode(mode: str) -> dict[str, Any]:
     """Elevated: install the package for `mode` on the card."""
     if not is_admin():
         raise ModeError("installing a driver needs admin rights")
+    result = _switch_keeping_entries(mode)
+    if result is not None:
+        return result
     if mode == "windows":
-        result = _windows_keep_entries()
-        if result is None:
-            logger.info("falling back to uninstalling the device entry")
-            result = _windows_fresh()
+        logger.info("falling back to uninstalling the device entry")
+        result = _windows_fresh()
         if result is not None:
             return result
+    logger.info("falling back to installing on the running card")
     card = _CardDevice()
     try:
         option = pick_option(mode, card.options)
@@ -692,7 +747,7 @@ def request(mode: str, timeout: float = 45.0) -> str:
     """
     if mode not in MODES:
         raise ModeError(f"unknown mode {mode!r}")
-    if current_mode() == mode:
+    if current_mode() == mode and not restart_pending():  # pending: a half-done switch, run it again
         return f"Already in {MODES[mode]} mode"
     if mode == "le":
         mark_reload_firmware()
@@ -713,10 +768,10 @@ def request(mode: str, timeout: float = 45.0) -> str:
         result = _read_result(started)
         if result is not None and result.get("error"):
             raise ModeError(result["error"])
-        if current_mode() == mode:
-            note = " Restart Windows to finish." if result and result.get("reboot_needed") else ""
-            return f"Switched to {MODES[mode]}.{note}"
-        if result is not None and result.get("reboot_needed"):
+        pending = restart_pending()  # the new driver is set, the old one still runs
+        if current_mode() == mode and not pending:
+            return f"Switched to {MODES[mode]}."
+        if result is not None and (result.get("reboot_needed") or pending):
             return f"The driver for {MODES[mode]} is installed; restart Windows to finish the switch."
     raise ModeError(f"the card did not switch to {MODES[mode]} within {timeout:.0f} s "
                     f"(log: {LOG_PATH})")

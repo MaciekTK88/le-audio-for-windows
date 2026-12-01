@@ -80,6 +80,7 @@ def switch(monkeypatch, tmp_path):
     calls = []
     modes = iter(["windows", "windows", "le"])
     monkeypatch.setattr(card_mode, "current_mode", lambda state=None: next(modes))
+    monkeypatch.setattr(card_mode, "restart_pending", lambda: False)
     monkeypatch.setattr(card_mode, "is_admin", lambda: False)
     monkeypatch.setattr(card_mode.time, "sleep", lambda s: None)
     monkeypatch.setattr(card_mode, "RESULT_PATH", tmp_path / "admin" / "card-mode.json")

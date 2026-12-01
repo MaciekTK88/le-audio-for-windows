@@ -57,6 +57,7 @@ def test_mode_from_driver_state():
 
 def test_request_does_nothing_when_already_there(monkeypatch):
     monkeypatch.setattr(card_mode, "current_mode", lambda state=None: "le")
+    monkeypatch.setattr(card_mode, "restart_pending", lambda: False)
     monkeypatch.setattr(card_mode, "run_elevated", lambda args: pytest.fail("no admin prompt"))
     assert card_mode.request("le").startswith("Already")
 
@@ -123,6 +124,10 @@ class FakeCard:
         self.polls += 1
         return self.polls >= self.starts_after, "flags 0x180600a"
 
+    def restart(self):
+        self.log.append("restart")
+        return True, "restarted"
+
     def close(self):
         self.log.append("close")
 
@@ -130,33 +135,46 @@ class FakeCard:
 @pytest.fixture
 def keep(monkeypatch):
     log = []
+    target = {"mode": "windows"}
 
-    def use(**card):
+    def use(mode="windows", **card):
+        target["mode"] = mode
         monkeypatch.setattr(card_mode, "_CardDevice", lambda: FakeCard(log, **card))
         return log
 
     monkeypatch.setattr(card_mode.time, "sleep", lambda s: None)
-    monkeypatch.setattr(card_mode, "current_mode", lambda state=None: "windows")
+    monkeypatch.setattr(card_mode, "current_mode", lambda state=None: target["mode"])
     return use
 
 
-def test_windows_mode_keeps_the_device_entries(keep):
-    log = keep(starts_after=3)
-    result = card_mode._windows_keep_entries()
-    assert log == ["disable", "install oem197.inf", "enable", "close"]
-    assert result["mode"] == "windows" and result["reboot_needed"] is False
+@pytest.mark.parametrize("mode, package", [("windows", "oem197.inf"), ("le", "oem175.inf")])
+def test_both_ways_keep_the_device_entries(keep, mode, package):
+    log = keep(mode, starts_after=3)
+    result = card_mode._switch_keeping_entries(mode)
+    assert log == ["disable", f"install {package}", "enable", "close"]
+    assert result["mode"] == mode and result["reboot_needed"] is False
     assert "kept the device entries" in result["details"]
 
 
-def test_a_vetoed_disable_changes_nothing(keep):
-    log = keep(disable=0x17)  # CR_REMOVE_VETOED
-    assert card_mode._windows_keep_entries() is None
+@pytest.mark.parametrize("mode", ["windows", "le"])
+def test_a_card_in_use_is_left_alone(keep, monkeypatch, mode):
+    log = keep(mode, disable=card_mode.CR_REMOVE_VETOED)
+    monkeypatch.setattr(card_mode, "is_admin", lambda: True)
+    monkeypatch.setattr(card_mode, "_windows_fresh", lambda: pytest.fail("no fallback: nothing may change"))
+    with pytest.raises(card_mode.SwitchBlocked, match="Nothing was changed"):
+        card_mode.install_mode(mode)
+    assert log == ["disable", "close"]
+
+
+def test_another_disable_error_changes_nothing(keep):
+    log = keep(disable=0x5)  # CR_INVALID_DEVNODE
+    assert card_mode._switch_keeping_entries("windows") is None
     assert log == ["disable", "close"]
 
 
 def test_a_failed_install_enables_the_card_again(keep):
     log = keep(install_error="DiInstallDevice failed (Windows error 5)")
-    assert card_mode._windows_keep_entries() is None
+    assert card_mode._switch_keeping_entries("windows") is None
     assert log == ["disable", "install oem197.inf", "enable", "close"]
 
 
@@ -164,13 +182,55 @@ def test_a_card_that_does_not_start_is_left_to_the_fallback(keep, monkeypatch):
     keep(starts_after=10**9)
     clock = iter(range(0, 1000, 5))
     monkeypatch.setattr(card_mode.time, "monotonic", lambda: next(clock))
-    assert card_mode._windows_keep_entries() is None
+    assert card_mode._switch_keeping_entries("windows") is None
 
 
-def test_install_mode_falls_back_to_uninstalling(monkeypatch):
+def test_windows_falls_back_to_uninstalling(monkeypatch):
     calls = []
     monkeypatch.setattr(card_mode, "is_admin", lambda: True)
-    monkeypatch.setattr(card_mode, "_windows_keep_entries", lambda: calls.append("keep"))
+    monkeypatch.setattr(card_mode, "_switch_keeping_entries", lambda mode: calls.append("keep"))
     monkeypatch.setattr(card_mode, "_windows_fresh", lambda: calls.append("fresh") or {"mode": "windows"})
     assert card_mode.install_mode("windows") == {"mode": "windows"}
     assert calls == ["keep", "fresh"]
+
+
+def test_le_falls_back_to_installing_on_the_running_card(keep, monkeypatch):
+    log = keep("le")
+    monkeypatch.setattr(card_mode, "is_admin", lambda: True)
+    monkeypatch.setattr(card_mode, "_switch_keeping_entries", lambda mode: None)
+    result = card_mode.install_mode("le")
+    assert log == ["install oem175.inf", "restart", "close"]
+    assert result["mode"] == "le" and result["reboot_needed"] is False
+
+
+def test_a_half_done_switch_runs_again(monkeypatch, tmp_path):
+    pending = {"value": True}
+    calls = []
+    monkeypatch.setattr(card_mode, "current_mode", lambda state=None: "le")  # WinUSB set, Intel still runs
+    monkeypatch.setattr(card_mode, "restart_pending", lambda: pending["value"])
+    monkeypatch.setattr(card_mode, "is_admin", lambda: False)
+    monkeypatch.setattr(card_mode, "tasks_allowed", lambda: (False, "a developer checkout"))
+    monkeypatch.setattr(card_mode.acl, "current_user_sid", lambda: "S-1-5-21-1-2-3-1001")
+    monkeypatch.setattr(card_mode.time, "sleep", lambda s: None)
+    monkeypatch.setattr(card_mode, "RESULT_PATH", tmp_path / "card-mode.json")
+    monkeypatch.setattr(card_mode, "RELOAD_FIRMWARE_FLAG", tmp_path / "reload-firmware")
+
+    def elevated(args):
+        calls.append(args[:2])
+        pending["value"] = False
+
+    monkeypatch.setattr(card_mode, "run_elevated", elevated)
+    assert card_mode.request("le") == f"Switched to {card_mode.MODES['le']}."
+    assert calls == [["switch", "le"]]
+
+
+async def test_the_tray_says_how_to_finish_a_half_done_switch(monkeypatch):
+    from leaudio import link
+
+    async def refused(name):
+        raise link.usb1.USBErrorAccess()
+
+    monkeypatch.setattr(link, "open_transport", refused)
+    monkeypatch.setattr(card_mode, "restart_pending", lambda: True)
+    with pytest.raises(link.SetupError, match="Card mode > LE Audio again, or restart Windows"):
+        await link._open_card_transport(link.LinkOptions(), retry=False)
