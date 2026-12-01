@@ -21,9 +21,9 @@ from bumble.device import Connection, Device
 from bumble.transport import open_transport
 from bumble.transport.common import TransportInitError
 
-from leaudio import card_mode, driver_check, earbuds_info, le_audio, unicast
+from leaudio import card_mode, driver_check, earbuds_info, fetch_firmware, le_audio, unicast
 from leaudio.intel_card import make_driver, reboot_to_bootloader
-from leaudio.paths import CARD_TRANSPORT, use_project_firmware_dir
+from leaudio.paths import CARD_TRANSPORT, FIRMWARE_DIR, use_project_firmware_dir
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +109,9 @@ async def card(
     state = driver_check.read_state()
     if state.kind not in (driver_check.WINUSB, driver_check.UNKNOWN):
         raise SetupError(driver_check.describe(state))
+    if not fetch_firmware.is_ready(FIRMWARE_DIR):
+        raise SetupError("Intel's Bluetooth firmware is not downloaded yet: tray menu > Setup guide "
+                         "(or leaudio-fetch-firmware)")
     for attempt in range(3):
         transport = await _open_card_transport(options, retry=attempt > 0)
         async with transport:

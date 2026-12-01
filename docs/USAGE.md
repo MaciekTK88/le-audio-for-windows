@@ -10,6 +10,10 @@ Prerequisites (done once, see `STAGE1_GUIDE.md` and `STATUS.md`): an Intel
 AX2xx Bluetooth card on WinUSB and `scripts/setup.ps1` has run. Pair
 headphones from the tray (section 3).
 
+Installed with the installer instead ([INSTALL.md](INSTALL.md))? Then its
+setup guide did the prerequisites, and the folders this guide calls
+`state/` and `reports/` are in `%LOCALAPPDATA%\LE Audio for Windows\`.
+
 Tested with the Technics EAH-AZ100. Other LE Audio headphones use the same
 standard (BAP, PACS, ASCS, CSIS, MCP); stereo headsets that are one device
 are supported (both channels in one stream, or one stream per side) but

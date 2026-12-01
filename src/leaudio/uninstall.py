@@ -1,0 +1,103 @@
+"""Clean-up for the packaged app's uninstaller.
+
+packaging/installer.iss runs `python.exe -m leaudio.uninstall` (elevated,
+like the uninstaller) before it deletes the files:
+
+1. Quit the running tray app (it holds the card and may have switched the
+   Windows output).
+2. If the card is on WinUSB, ask whether to give it back to Windows
+   Bluetooth (recommended: otherwise Windows has no Bluetooth until the
+   user does it in Device Manager, docs/ROLLBACK.md). The user's answer is
+   the user's own driver change.
+3. Remove the card-mode scheduled tasks.
+4. Remove this user's Startup and desktop shortcuts to this install.
+5. Ask whether to delete the user's data (pairing keys, settings, firmware,
+   logs in %LOCALAPPDATA%\\LE Audio for Windows).
+
+--silent (silent uninstall): no questions; the card goes back to Windows
+Bluetooth, the data stays. Never fails the uninstall: problems are logged
+to %TEMP%\\leaudio-uninstall.log.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import logging
+import os
+import shutil
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+from leaudio import autostart, card_mode, paths, tray
+
+logger = logging.getLogger(__name__)
+
+TITLE = "Uninstall LE Audio for Windows"
+MB_YESNO, MB_ICONQUESTION, MB_DEFBUTTON2, IDYES = 0x4, 0x20, 0x100, 6
+
+
+def ask(text: str, default_no: bool = False) -> bool:
+    flags = MB_YESNO | MB_ICONQUESTION | (MB_DEFBUTTON2 if default_no else 0)
+    return ctypes.windll.user32.MessageBoxW(None, text, TITLE, flags) == IDYES
+
+
+def run(silent: bool, ask: Callable[[str, bool], bool] = ask) -> list[str]:
+    """The clean-up; returns what was done (also logged)."""
+    done = []
+
+    def step(name: str, action: Callable[[], str | None]) -> None:
+        try:
+            result = action()
+        except Exception:  # noqa: BLE001 - the uninstall goes on
+            logger.exception("%s failed", name)
+            done.append(f"{name}: failed (see the log)")
+            return
+        if result:
+            logger.info("%s: %s", name, result)
+            done.append(f"{name}: {result}")
+
+    step("tray", lambda: "quit" if tray.request_quit() else "still running")
+
+    def card() -> str | None:
+        if card_mode.current_mode() != "le":
+            return None
+        question = ("Give the Bluetooth card back to Windows Bluetooth?\n\n"
+                    "Recommended. Otherwise Windows has no Bluetooth until you change the driver in "
+                    "Device Manager yourself.")
+        if not silent and not ask(question, False):
+            return "left on WinUSB (user's choice)"
+        result = card_mode.install_mode("windows")
+        return f"switched to Windows Bluetooth ({result.get('driver')})"
+
+    step("card", card)
+    step("tasks", lambda: (card_mode.remove_tasks(), "removed")[1])
+    step("shortcuts", lambda: ", ".join(str(p) for p in autostart.remove_shortcuts(paths.APP_DIR)) or None)
+
+    def data() -> str | None:
+        if silent or not paths.DATA_DIR.is_dir() or paths.DATA_DIR.resolve() == paths.REPO_ROOT.resolve():
+            return None
+        question = (f"Also delete your settings, paired headphones and the downloaded firmware?\n\n"
+                    f"{paths.DATA_DIR}\n\nKeep them if you will install the app again.")
+        if not ask(question, True):
+            return None
+        shutil.rmtree(paths.DATA_DIR)
+        return f"deleted {paths.DATA_DIR}"
+
+    step("data", data)
+    return done
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Clean-up before uninstalling LE Audio for Windows.")
+    parser.add_argument("--silent", action="store_true", help="no questions")
+    args = parser.parse_args(argv)
+    logging.basicConfig(filename=Path(tempfile.gettempdir()) / "leaudio-uninstall.log", level=logging.INFO,
+                        encoding="utf-8", format="%(asctime)s %(levelname)s %(message)s")
+    logger.info("uninstall clean-up (%s, data %s, pid %s)", paths.APP_DIR, paths.DATA_DIR, os.getpid())
+    run(args.silent)
+
+
+if __name__ == "__main__":
+    main()

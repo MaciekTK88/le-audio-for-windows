@@ -24,6 +24,7 @@ Before starting a task, put yourself down as its owner (session name or id, and 
 | 10 | Everyday use: tray app, auto-connect, Windows output, start with Windows | 4 | session 0c84cf41 (2026-11-30) | works: `leaudio-tray`, `docs/USAGE.md`; VB-Cable AZ100 device not installed yet |
 | 11 | Card modes: LE Audio or Windows Bluetooth (Bose) from the tray | 4 | session 0c84cf41 (2026-11-30) | works both ways without reboot: `leaudio-card-mode`, tray *Card mode* |
 | 12 | For other people: earbud buttons, pairing from the tray, other LE Audio headphones, audio modes | 4 | session 0c84cf41 (2026-12-01) | buttons and pairing tested on the AZ100; stereo headsets in simulation only; installer not started |
-| 13 | Publish on GitHub: README, Apache-2.0 license, third-party notices, headphones icon, addresses masked, fresh history | - | session 0c84cf41 (2026-12-01) | private repo `MaciekTK88/le-audio-for-windows` for the user's review; the user makes it public |
+| 13 | Installer for non-developers: packaged Python + deps, Start menu, first-run guide, uninstall (`scripts/build_app.ps1`, `docs/INSTALL.md`) | 4 | session jovial-feynman-ceec89 (2026-12-01) | built and started on this PC (`build/installer/...-setup.exe`, 24 MB); install/uninstall not run yet (needs the user, admin); `docs/INSTALL.md` |
+| 14 | Publish on GitHub: README, Apache-2.0 license, third-party notices, headphones icon, addresses masked, fresh history | - | session 0c84cf41 (2026-12-01) | private repo `MaciekTK88/le-audio-for-windows` for the user's review; the user makes it public |
 
 Tasks 2, 3 and 6 do not touch the card and can run in parallel.

@@ -50,11 +50,11 @@ from bumble.transport.common import TransportInitError
 from leaudio import driver_check, le_audio
 from leaudio.ascs_client import AseClient
 from leaudio.intel_card import make_driver
-from leaudio.paths import CARD_TRANSPORT, REPO_ROOT, REPORTS_DIR, use_project_firmware_dir
+from leaudio.paths import CARD_TRANSPORT, REPORTS_DIR, STATE_DIR, use_project_firmware_dir
 
 logger = logging.getLogger(__name__)
 
-STATE_DIR = REPO_ROOT / "state"
+# STATE_DIR (re-exported): pairing keys, identity, saved headphones, service.json.
 EXIT_OK = 0
 EXIT_NOTHING_READ = 1
 EXIT_SETUP = 2

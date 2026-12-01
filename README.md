@@ -45,9 +45,18 @@ Bluetooth card and runs LE Audio itself, in user space, with Google's
   mice, keyboards and controllers on the same card stop working until you
   switch the card mode back.
 
-## Install (from source)
+## Install
 
-A one-click installer is in progress. Until it is released:
+**With the installer (recommended):** run
+`LE-Audio-for-Windows-<version>-setup.exe` from the
+[Releases](https://github.com/MaciekTK88/le-audio-for-windows/releases) page.
+A setup guide in the tray then walks you through the one-time steps: the
+WinUSB driver (Zadig), Intel's firmware, a sound output and pairing. Details:
+[docs/INSTALL.md](docs/INSTALL.md). There is no release yet; until then,
+build the installer yourself (`scripts\build_app.ps1`, see the end of
+INSTALL.md) or run from source.
+
+**From source (developers):**
 
 1. Install [Python 3.11+](https://www.python.org/) (tested with 3.13),
    [Git](https://git-scm.com/) and MinGW-w64 `gcc` (it builds liblc3).

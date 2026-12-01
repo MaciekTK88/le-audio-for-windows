@@ -32,7 +32,7 @@ The user's tray app (`leaudio-tray`, `docs/USAGE.md`) holds the card while it ru
 
 The repository is on GitHub (`MaciekTK88/le-audio-for-windows`, public once the user says so). Everything in git is public:
 - No personal data in tracked files: no Bluetooth addresses (write placeholders like `AA:AA:AA:AA:AA:01`), keys, SIRKs, serial numbers, user names or home-folder paths. They belong in `state/` and `reports/` (not in git).
-- The history was restarted on 2026-12-01. The old history (with personal data) is only in the local branch `private-history`. Never push it, and never merge a branch that is based on it (`git merge --allow-unrelated-histories` would publish it). Bring such work over with `git cherry-pick --reset-author`. A local pre-push hook refuses both.
+- The history was restarted on 2026-12-01. The old history (with personal data) is only in the local branch `private-history`. Never push it, and never merge a branch that is based on it (`git merge --allow-unrelated-histories` would publish it). Bring such work over commit by commit: `git cherry-pick -n <commit>`, then `git commit -C <commit> --reset-author` (the author becomes the noreply address). A local pre-push hook refuses both.
 - Commits use the GitHub noreply address (set in this repository's git config).
 
 ## Safety
@@ -48,6 +48,7 @@ The repository is on GitHub (`MaciekTK88/le-audio-for-windows`, public once the 
 - `docs/`: shared memory (see above). `docs/STAGE1_GUIDE.md` is the user's guide for switching the card to WinUSB.
 - `src/leaudio/`: Python package (control code on top of Bumble). Command-line tools: `leaudio-check-driver`, `leaudio-fetch-firmware`, `leaudio-card-info`, `leaudio-earbuds-info`, `leaudio-tone`, `leaudio-play`, `leaudio-latency`; the tray app `leaudio-tray` (`service.py`, `tray.py`) for everyday use; `leaudio-card-mode` (`card_mode.py`) switches the card between LE Audio and Windows Bluetooth. Open the card through `intel_card.make_driver` (firmware load with the Bumble bootloader workaround).
 - `scripts/setup.ps1`: creates `.venv`, clones Bumble into `third_party/bumble` at the pinned commit and installs everything.
+- `scripts/build_app.ps1` + `packaging/`: the installer for other people (`docs/INSTALL.md`); pins for both scripts in `scripts/pins.ps1`. Output in `build/` (not in git). The packaged app keeps its data in `%LOCALAPPDATA%\LE Audio for Windows` (`leaudio.paths`).
 - `tests/`: tests that run without the card (`.venv\Scripts\python -m pytest`).
 - `third_party/`: local copies of libraries (Bumble, liblc3), not in git.
 - `firmware/`: Intel firmware files from linux-firmware (`leaudio-fetch-firmware`), not in git.

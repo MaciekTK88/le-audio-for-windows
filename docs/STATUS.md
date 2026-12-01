@@ -18,6 +18,7 @@ Last update: 2026-11-30
 - **Everyday use (2026-11-30): `leaudio-tray`** (guide: `docs/USAGE.md`). Tray icon, connects the earbuds when they leave the case, reconnects after the case, switches the Windows default output to the AZ100 device while streaming, can start with Windows. Tested on the card with Realtek Digital Output as the device; VB-Cable (the real AZ100 device) still to be installed by the user.
 - **Card modes (2026-11-30):** tray menu *Card mode* switches the card between LE Audio (AZ100, our stack) and Windows Bluetooth (Bose and other devices, Windows' own toggle) in 2–7 s, no reboot, no prompt after a one-time admin setup (`leaudio-card-mode`). Tested both ways on the card; the Bose plays in Windows mode.
 - **For other people (2026-12-01):** earbud buttons control Windows media (tested on the AZ100); pairing new headphones from the tray (tested: AZ100 set); several saved headphones; stereo headsets that are one device (simulation only); audio modes Low latency / Balanced / Most stable. Next big step for other users: an installer.
+- **Installer (2026-12-01, task 13):** `scripts/build_app.ps1` builds `build/installer/LE-Audio-for-Windows-0.1.0-setup.exe` (24 MB: python.org's embeddable Python 3.13 + Tcl/Tk + pinned wheels incl. a prebuilt lc3py, Inno Setup, per machine in Program Files, data in `%LOCALAPPDATA%\LE Audio for Windows`). First start opens a setup guide in the tray app (Zadig explained, firmware download after Intel's licence, VB-CABLE or an existing output, pairing); uninstall offers to give the card back to Windows Bluetooth. The built app starts and quits on this PC; the installer and uninstaller themselves are not run yet (admin, the user's step). `docs/INSTALL.md`.
 
 While the card is on WinUSB, Windows has no Bluetooth (Bose headphones included). The way back is in `ROLLBACK.md`; afterwards the AZ100 needs to be paired with Windows again once.
 
@@ -31,6 +32,8 @@ Each stage should answer whether it is worth going further.
 4. **Audio from Windows.** Capture audio from Windows (e.g. VB-Cable), encode to LC3 and send it. Possibly an audio path in Rust or C.
 
 ## Next step
+
+- Installer: the user runs `LE-Audio-for-Windows-0.1.0-setup.exe` once (install, setup guide, uninstall) on this PC; then a fresh PC. Later: code signing (SmartScreen), WinUSB without Zadig (inbox `winusb.inf`, needs a card test), other Intel AX2xx cards.
 
 - Longer listening (gaming sessions): `missed slots` should stay at 0; radio losses show as `unacked`.
 - More latency: send each SDU just before its ISO event instead of right after the previous one completes (the controller queue still holds up to 7.5 ms); a lower Windows engine period (IAudioClient3, native code) to get below the 15 ms jitter buffer.

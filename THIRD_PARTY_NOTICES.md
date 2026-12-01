@@ -3,8 +3,8 @@
 LE Audio for Windows itself is licensed under the Apache License 2.0
 ([LICENSE](LICENSE)). It is built on the software below. When you run it from
 source, `scripts/setup.ps1` installs these packages into `.venv`. The Windows
-installer (`scripts/build_app.ps1`) bundles the same packages, plus Python
-itself. Each package's own license file is installed next to it (in its
+installer (`scripts/build_app.ps1`) bundles the same packages (except numpy;
+exact versions in `packaging/constraints.txt`), plus Python itself. Each package's own license file is installed next to it (in its
 `*.dist-info` folder).
 
 ## Downloaded by you, not included
@@ -26,12 +26,13 @@ commits (see `scripts/setup.ps1`).
 | lc3py (liblc3) | 1.1.3 | Apache-2.0 | https://github.com/google/liblc3 |
 | cffi | 2.1.1 | MIT-0 | https://github.com/python-cffi/cffi |
 | click | 8.5.1 | BSD-3-Clause | https://github.com/pallets/click |
+| colorama | 0.4.6 | BSD-3-Clause | https://github.com/tartley/colorama |
 | comtypes | 1.5.0 | MIT | https://github.com/enthought/comtypes |
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography |
 | importlib_resources | 7.1.0 | Apache-2.0 | https://github.com/python/importlib_resources |
 | libusb-package | 1.0.26.4 | Apache-2.0 (contains libusb, LGPL-2.1-or-later) | https://github.com/pyocd/libusb-package |
 | libusb1 (python-libusb1) | 3.4.0 | LGPL-2.1-or-later | https://github.com/vpelletier/python-libusb1 |
-| numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://github.com/numpy/numpy |
+| numpy (only `leaudio-latency`; not in the installer) | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://github.com/numpy/numpy |
 | Pillow | 13.0.0 | MIT-CMU | https://github.com/python-pillow/Pillow |
 | platformdirs | 4.14.9 | MIT | https://github.com/tox-dev/platformdirs |
 | prompt_toolkit | 3.0.53 | BSD-3-Clause | https://github.com/prompt-toolkit/python-prompt-toolkit |

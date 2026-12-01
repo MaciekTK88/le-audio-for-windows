@@ -6,8 +6,11 @@ declared in the WHENCE file and only created when firmware is installed on
 Linux, so a plain download returns 404. Here we parse WHENCE, download the real
 files and copy them to the link names.
 
-Everything comes from one pinned linux-firmware commit. firmware/MANIFEST.json
-records the commit, the source path and the SHA-256 of every file.
+Everything comes from one linux-firmware commit, by default PINNED_COMMIT
+(the one the app was tested with; no git needed). firmware/MANIFEST.json
+records the commit, the source path and the SHA-256 of every file. The
+tray's setup guide (setup_window.py) calls `fetch` after the user accepted
+Intel's licence (`licence_text`).
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,6 +34,8 @@ from leaudio.paths import FIRMWARE_DIR
 LINUX_FIRMWARE_GIT = (
     "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
 )
+# docs/FINDINGS.md: ibt-1040-0041 from this commit runs everything we measured.
+PINNED_COMMIT = "3c804b10fbda6f0f103cc9007cd7c6a6e5be4c0e"
 LICENCE_SOURCE = "LICENSES/LICENCE.ibt_firmware"
 LICENCE_FILE = "LICENCE.ibt_firmware"
 USER_AGENT = "le-audio-for-windows-fw-fetch"
@@ -138,10 +143,37 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def fetch(out_dir: Path, ref: str, only: list[str] | None, force: bool) -> dict:
+def licence_text(commit: str = PINNED_COMMIT) -> str:
+    """Intel's licence for the firmware, as shipped in linux-firmware."""
+    return download(LICENCE_SOURCE, commit).decode("utf-8", "replace")
+
+
+def is_ready(out_dir: Path = FIRMWARE_DIR) -> bool:
+    """Whether a complete download is in `out_dir` (MANIFEST.json and every
+    file it lists)."""
+    try:
+        manifest = json.loads((out_dir / "MANIFEST.json").read_text(encoding="utf-8"))
+        names = list(manifest["files"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return any(name.endswith(".sfi") for name in names) and all((out_dir / name).is_file() for name in names)
+
+
+def _print(text: str, error: bool = False) -> None:
+    print(text, file=sys.stderr if error else sys.stdout, flush=True)
+
+
+def fetch(
+    out_dir: Path,
+    ref: str = PINNED_COMMIT,
+    only: list[str] | None = None,
+    force: bool = False,
+    log: Callable[[str, bool], None] = _print,
+) -> dict:
+    """Download into `out_dir`. `log(text, is_error)` gets the progress lines."""
     out_dir.mkdir(parents=True, exist_ok=True)
     commit = resolve_commit(ref)
-    print(f"linux-firmware commit: {commit}", flush=True)
+    log(f"linux-firmware commit: {commit}", False)
 
     entries = parse_whence(download("WHENCE", commit).decode("utf-8", "replace"))
     files, links = resolve_wanted(entries, only)
@@ -166,12 +198,12 @@ def fetch(out_dir: Path, ref: str, only: list[str] | None, force: bool) -> dict:
             and name in old_files
             and _sha256(target.read_bytes()) == old_files[name]["sha256"]
         ):
-            print(f"  {name}: already present", flush=True)
+            log(f"  {name}: already present", False)
             continue
         try:
             data = download(source, commit)
         except urllib.error.HTTPError as error:
-            print(f"  {name}: HTTP {error.code} for {source}", file=sys.stderr)
+            log(f"  {name}: HTTP {error.code} for {source}", True)
             failures += 1
             continue
         target.write_bytes(data)
@@ -180,13 +212,13 @@ def fetch(out_dir: Path, ref: str, only: list[str] | None, force: bool) -> dict:
             "size": len(data),
             "sha256": _sha256(data),
         }
-        print(f"  {name}: {len(data)} bytes", flush=True)
+        log(f"  {name}: {len(data)} bytes", False)
 
     # Windows without developer mode does not allow symlinks, so copy instead.
     for name, target_name in sorted(links.items()):
         src = out_dir / target_name
         if not src.is_file():
-            print(f"  {name}: link target {target_name} missing", file=sys.stderr)
+            log(f"  {name}: link target {target_name} missing", True)
             failures += 1
             continue
         shutil.copyfile(src, out_dir / name)
@@ -195,7 +227,7 @@ def fetch(out_dir: Path, ref: str, only: list[str] | None, force: bool) -> dict:
             "size": src.stat().st_size,
             "sha256": _sha256(src.read_bytes()),
         }
-        print(f"  {name}: copy of {target_name}", flush=True)
+        log(f"  {name}: copy of {target_name}", False)
 
     manifest = {
         "linux_firmware_git": LINUX_FIRMWARE_GIT,
@@ -204,7 +236,7 @@ def fetch(out_dir: Path, ref: str, only: list[str] | None, force: bool) -> dict:
         "files": dict(sorted(manifest_files.items())),
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {manifest_path}")
+    log(f"Wrote {manifest_path}", False)
     if failures:
         raise SystemExit(f"{failures} file(s) failed, see messages above.")
     return manifest
@@ -217,8 +249,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument(
         "--ref",
-        default="HEAD",
-        help="linux-firmware branch, tag or commit (default: HEAD)",
+        default=PINNED_COMMIT,
+        help="linux-firmware branch, tag or commit (default: the tested commit "
+        f"{PINNED_COMMIT[:7]}; HEAD for the newest, needs git)",
     )
     parser.add_argument(
         "--only",

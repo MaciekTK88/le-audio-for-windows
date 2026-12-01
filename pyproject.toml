@@ -17,7 +17,6 @@ dependencies = [
     # WASAPI loopback capture (stage 4) and the output mute/volume check.
     "PyAudioWPatch>=0.2.12; sys_platform == 'win32'",
     "pycaw>=20240210; sys_platform == 'win32'",
-    "numpy",  # latency analysis
     # Tray app (leaudio-tray): icon and menu, icon drawing.
     "pystray>=0.19.5; sys_platform == 'win32'",
     "Pillow>=10",
@@ -32,6 +31,8 @@ Homepage = "https://github.com/MaciekTK88/le-audio-for-windows"
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-asyncio>=0.23"]
+# Command-line measurement tools (leaudio-latency). Not in the packaged app.
+tools = ["numpy"]
 
 [project.scripts]
 leaudio-check-driver = "leaudio.driver_check:main"
@@ -49,6 +50,10 @@ leaudio-tray = "leaudio.tray:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# The app icon (appicon.py); the packaged app and its shortcuts use it.
+leaudio = ["app.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

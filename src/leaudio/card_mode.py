@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from leaudio import driver_check, earbuds_info
-from leaudio.paths import CARD_PID, CARD_VID, REPO_ROOT, REPORTS_DIR
+from leaudio.paths import APP_DIR, CARD_PID, CARD_VID, REPORTS_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -336,6 +336,23 @@ def pick_option(mode: str, options: list[DriverOption]) -> DriverOption:
     return max(found, key=lambda o: tuple(int(p) for p in o.version.split(".")))
 
 
+def winusb_package_available() -> bool:
+    """Whether the driver store has the WinUSB (libwdi) package for the
+    present card, i.e. Zadig ran once and `le` mode works without it.
+    SetupAPI only, no admin."""
+    try:
+        card = _CardDevice()
+    except (OSError, ModeError):
+        return False
+    try:
+        pick_option("le", card.options)
+        return True
+    except ModeError:
+        return False
+    finally:
+        card.close()
+
+
 def describe_options() -> dict[str, Any]:
     card = _CardDevice()
     try:
@@ -424,7 +441,7 @@ def pythonw() -> str:
 def run_elevated(arguments: list[str]) -> None:
     """Start `python -m leaudio.card_mode <arguments>` elevated (UAC prompt)."""
     params = subprocess.list2cmdline(["-m", "leaudio.card_mode", *arguments])
-    result = ctypes.windll.shell32.ShellExecuteW(None, "runas", pythonw(), params, str(REPO_ROOT), 0)
+    result = ctypes.windll.shell32.ShellExecuteW(None, "runas", pythonw(), params, str(APP_DIR), 0)
     if result <= 32:
         raise ModeError("the admin prompt was declined" if result == 5 else f"could not start elevated ({result})")
 
@@ -438,13 +455,21 @@ def _powershell(script: str, **env: str) -> subprocess.CompletedProcess[str]:
 
 
 def tasks_installed() -> bool:
+    """Whether both switch tasks exist and run this copy's Python. A
+    developer checkout and the packaged app register the same task names;
+    a task that runs the other copy does not count, so the next switch
+    registers them again for this one (one UAC prompt)."""
     result = _powershell(
-        "@(Get-ScheduledTask -TaskPath $env:AZ_PATH -ErrorAction SilentlyContinue).Count",
+        "Get-ScheduledTask -TaskPath $env:AZ_PATH -ErrorAction SilentlyContinue | "
+        "ForEach-Object { $_.Actions | ForEach-Object { $_.Execute } }",
         AZ_PATH=TASK_PATH)
-    try:
-        return int(result.stdout.strip() or 0) >= len(TASK_NAMES)
-    except ValueError:
-        return False
+    return tasks_run_this_python(result.stdout.splitlines(), pythonw())
+
+
+def tasks_run_this_python(executables: list[str], python: str) -> bool:
+    found = [line.strip().strip('"') for line in executables if line.strip()]
+    return len(found) >= len(TASK_NAMES) and all(
+        os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(python)) for path in found)
 
 
 def install_tasks() -> None:
@@ -462,7 +487,7 @@ def install_tasks() -> None:
         "-Settings $s -Description 'LE Audio for Windows: switch the Bluetooth card driver (USB 8087:0033 only)' "
         "-Force | Out-Null }"
     )
-    result = _powershell(script, AZ_PY=pythonw(), AZ_DIR=str(REPO_ROOT), AZ_PATH=TASK_PATH,
+    result = _powershell(script, AZ_PY=pythonw(), AZ_DIR=str(APP_DIR), AZ_PATH=TASK_PATH,
                          AZ_LE=TASK_NAMES["le"], AZ_WIN=TASK_NAMES["windows"])
     if result.returncode != 0:
         raise ModeError(f"could not register the tasks: {result.stderr.strip()[:300]}")

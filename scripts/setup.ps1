@@ -8,11 +8,8 @@
 
 $ErrorActionPreference = 'Continue'
 
-# Same commit as described in docs/FINDINGS.md. Change it only together with FINDINGS.
-$BumbleRepo = 'https://github.com/google/bumble.git'
-$BumbleCommit = 'c58b8f6bfbc853079f93d1ffef35966aaf9ad608'
-$Lc3Repo = 'https://github.com/google/liblc3.git'
-$Lc3Commit = 'f9c127fd35975a0494b9e187589501ee984dc4b6'
+# Bumble and liblc3 commits (the ones in docs/FINDINGS.md), shared with build_app.ps1.
+. (Join-Path $PSScriptRoot 'pins.ps1')
 
 $Root = Split-Path -Parent $PSScriptRoot
 $BumbleDir = Join-Path $Root 'third_party\bumble'
@@ -88,7 +85,8 @@ $env:CC = 'gcc'
 & $VenvPython -m pip install --quiet $Lc3Dir
 Assert-LastExit 'pip install lc3py (liblc3)'
 
-& $VenvPython -m pip install --quiet -e "$Root[test]"
+# tools: numpy for leaudio-latency (and its tests).
+& $VenvPython -m pip install --quiet -e "$Root[test,tools]"
 Assert-LastExit 'pip install leaudio'
 
 # Check that libusb (shipped by the libusb-package wheel) can be loaded.
@@ -102,3 +100,4 @@ Write-Host '  .venv\Scripts\leaudio-check-driver     (shows which driver the car
 Write-Host '  .venv\Scripts\leaudio-card-info        (after switching the card to WinUSB)'
 Write-Host '  .venv\Scripts\leaudio-earbuds-info     (pair earbuds from the command line)'
 Write-Host '  .venv\Scripts\leaudio-tone             (test tone on both earbuds)'
+Write-Host '  scripts\build_app.ps1                  (the installer for other people, docs\INSTALL.md)'

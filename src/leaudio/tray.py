@@ -1,6 +1,6 @@
 """LE Audio for Windows: the tray app (`leaudio-tray`, no console window).
 
-A Bluetooth icon in the notification area: blue while streaming, grey while
+A headphones icon in the notification area: blue while streaming, grey while
 waiting for the headphones, amber while connecting, red when something needs
 the user (card not on WinUSB, no playback device, ...). The menu shows
 the status and has: switch the Windows output automatically, start with
@@ -18,10 +18,11 @@ import logging.handlers
 import os
 import sys
 import threading
+import time
 import warnings
 from typing import Any
 
-from leaudio import autostart, card_mode, earbuds_info, pair_window
+from leaudio import autostart, card_mode, earbuds_info, pair_window, setup_window
 from leaudio.appicon import COLORS, icon_image  # noqa: F401 - also used by the tests
 from leaudio.paths import REPORTS_DIR
 from leaudio.service import AUDIO_MODES, Config, Service, Status
@@ -30,6 +31,11 @@ logger = logging.getLogger("leaudio.tray")
 
 LOG_PATH = REPORTS_DIR / "leaudio-tray.log"
 MUTEX_NAME = "Local\\le-audio-for-windows-tray"
+# Set by `leaudio-tray --quit` (the installer and uninstaller): the running
+# tray quits as from its menu (closes the stream, gives the output back).
+QUIT_EVENT_NAME = "Local\\le-audio-for-windows-quit"
+SYNCHRONIZE = 0x00100000
+EVENT_MODIFY_STATE = 0x0002
 class _LogStream(io.TextIOBase):
     """stdout/stderr into the log (pythonw has none)."""
 
@@ -87,13 +93,59 @@ def single_instance() -> Any:
     return handle
 
 
+def quit_event() -> Any:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateEventW.restype = ctypes.c_void_p
+    return kernel32.CreateEventW(None, False, False, QUIT_EVENT_NAME)
+
+
+def wait_for_quit_request(event: Any, on_quit: Any) -> None:
+    """Thread: call on_quit() when another process sets the quit event."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    if kernel32.WaitForSingleObject(event, 0xFFFFFFFF) == 0:  # WAIT_OBJECT_0
+        logger.info("quit requested by another process")
+        on_quit()
+
+
+def is_running() -> bool:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenMutexW.restype = ctypes.c_void_p
+    handle = kernel32.OpenMutexW(SYNCHRONIZE, False, MUTEX_NAME)
+    if not handle:
+        return False
+    kernel32.CloseHandle(ctypes.c_void_p(handle))
+    return True
+
+
+def request_quit(timeout: float = 30.0) -> bool:
+    """Ask a running tray to quit and wait until it has. Returns whether no
+    tray runs any more."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenEventW.restype = ctypes.c_void_p
+    handle = kernel32.OpenEventW(EVENT_MODIFY_STATE, False, QUIT_EVENT_NAME)
+    if not handle:
+        return not is_running()
+    kernel32.SetEvent(ctypes.c_void_p(handle))
+    kernel32.CloseHandle(ctypes.c_void_p(handle))
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        if not is_running():
+            return True
+        time.sleep(0.25)
+    return False
+
+
 def message_box(text: str) -> None:
     ctypes.windll.user32.MessageBoxW(None, text, "LE Audio for Windows", 0x40)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     import pystray
 
+    args = sys.argv[1:] if argv is None else argv
+    if "--quit" in args:  # no window, no message: used by the installer
+        sys.exit(0 if request_quit() else 1)
     if single_instance() is None:
         message_box("LE Audio for Windows is already running (see the notification area).")
         return
@@ -129,6 +181,7 @@ def main() -> None:
                 quitting.wait(5)
 
     worker = threading.Thread(target=run_service, name="leaudio-service", daemon=True)
+    quit_requested = quit_event()
 
     def toggle_auto_switch(_icon: Any, _item: Any) -> None:
         service.set_auto_switch(not config.auto_switch)
@@ -200,6 +253,7 @@ def main() -> None:
                          default=windows_mode, visible=windows_mode),
         pystray.MenuItem("Pair new headphones...", lambda _i, _m: pair_window.open_window(service),
                          visible=lambda _item: not windows_mode()),
+        pystray.MenuItem("Setup guide...", lambda _i, _m: setup_window.open_window(service)),
         pystray.MenuItem("Saved headphones", pystray.Menu(saved_items),
                          visible=lambda _item: not windows_mode()),
         pystray.MenuItem("Audio mode", pystray.Menu(*(audio_mode_item(m) for m in AUDIO_MODES)),
@@ -221,6 +275,12 @@ def main() -> None:
     def setup(tray: Any) -> None:
         tray.visible = True
         worker.start()
+        if quit_requested:
+            threading.Thread(target=wait_for_quit_request, args=(quit_requested, lambda: quit_app(None, None)),
+                             name="leaudio-quit-request", daemon=True).start()
+        if "--no-setup-guide" not in args:
+            threading.Thread(target=setup_window.open_if_needed, args=(service,),
+                             name="leaudio-setup-check", daemon=True).start()
 
     icon.run(setup)
     logger.info("stopped")

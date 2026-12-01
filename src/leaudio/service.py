@@ -159,6 +159,10 @@ class Service:
         """Switch the card between LE Audio and Windows Bluetooth (card_mode)."""
         self._call(lambda: self._do_mode(mode))
 
+    def set_device(self, name: str) -> None:
+        """Capture another Windows playback device (setup guide)."""
+        self._call(lambda: self._do_device(name))
+
     def _call(self, function: Callable[[], Any]) -> None:
         if self._loop is not None and not self._loop.is_closed():
             self._loop.call_soon_threadsafe(function)
@@ -223,6 +227,14 @@ class Service:
         self.config.bluetooth_on = on
         self._save()
         self._release()
+
+    def _do_device(self, name: str) -> None:
+        if name and name != self.config.device:
+            # Ending the stream restores the previous default output (saved ids, not names).
+            self.config.device = name
+            self.switch.name = name
+            self._save()
+            self._release()  # the next stream captures the new device
 
     def _do_mode(self, mode: str) -> None:
         if mode in card_mode.MODES and mode != self.mode:

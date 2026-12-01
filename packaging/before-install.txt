@@ -1,0 +1,28 @@
+LE Audio for Windows plays Windows audio on LE Audio headphones and earbuds
+(LC3) with low latency, for example for games. Tested with the Technics
+EAH-AZ100.
+
+What you need
+- Windows 10 or 11 (tested on Windows 11), 64-bit.
+- An Intel AX211 Bluetooth card (USB ID 8087:0033). Other cards are not
+  supported yet.
+- LE Audio headphones.
+
+How it works
+Windows does not offer LE Audio on most PCs, so this app takes over the
+Bluetooth card and runs LE Audio itself. While it does, Windows' own
+Bluetooth is off; the tray menu's "Card mode" gives the card back to
+Windows (for other Bluetooth devices) in a few seconds, and back again.
+
+After installing, a setup guide walks you through the one-time steps:
+1. Switch the card to the WinUSB driver with the free tool Zadig (you do
+   this yourself; it needs admin rights).
+2. Download Intel's Bluetooth firmware (you read and accept Intel's licence
+   first). It is loaded into the card's memory; nothing is written to the
+   card.
+3. A sound output for the headphones: the free VB-CABLE (recommended), or
+   an output you do not otherwise use.
+4. Pair your headphones.
+
+Uninstalling (Settings > Apps) offers to give the card back to Windows
+Bluetooth and to delete your settings.

@@ -39,6 +39,17 @@ def find_output(name: str) -> dict[str, str] | None:
     return None
 
 
+def output_names() -> list[str]:
+    """Names of the active playback devices (for picking one in the setup guide)."""
+    from pycaw.constants import DEVICE_STATE, EDataFlow
+    from pycaw.pycaw import AudioUtilities
+
+    devices = AudioUtilities.GetAllDevices(
+        data_flow=EDataFlow.eRender.value, device_state=DEVICE_STATE.ACTIVE.value
+    )
+    return sorted({device.FriendlyName for device in devices if device.FriendlyName})
+
+
 def default_outputs() -> dict[int, str]:
     """Endpoint id of the default output per role (console, multimedia, communications)."""
     from pycaw.pycaw import AudioUtilities
