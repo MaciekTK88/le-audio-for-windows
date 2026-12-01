@@ -304,7 +304,7 @@ class Service:
                 continue
             self.mode = await self._loop.run_in_executor(None, card_mode.current_mode)
             if self.mode == "windows":
-                self._set("windows", "Windows Bluetooth mode (Bose and other devices)")
+                self._set("windows", "Windows Bluetooth mode (other Bluetooth devices)")
                 await self._pause(10)  # notices a switch made elsewhere, e.g. Windows Update
                 continue
             if not self.config.bluetooth_on:

@@ -93,3 +93,84 @@ def test_falls_back_to_powershell_when_setupapi_fails(monkeypatch):
     monkeypatch.setattr(card_mode.driver_check, "read_state",
                         lambda: driver_check.CardDriverState(driver_check.WINUSB, []))
     assert card_mode.current_mode() == "le"
+
+
+class FakeCard:
+    """The card as card_mode._CardDevice sees it, without SetupAPI."""
+
+    def __init__(self, log, disable=card_mode.CR_SUCCESS, install_error=None,
+                 enable=card_mode.CR_SUCCESS, starts_after=1):
+        self.log, self._disable, self._install_error, self._enable = log, disable, install_error, enable
+        self.starts_after, self.polls = starts_after, 0
+        self.instance_id = r"USB\VID_8087&PID_0033\5&0&0&1"
+        self.options = OPTIONS
+
+    def disable(self):
+        self.log.append("disable")
+        return self._disable
+
+    def install(self, chosen):
+        self.log.append(f"install {chosen.inf_name}")
+        if self._install_error:
+            raise card_mode.ModeError(self._install_error)
+        return True  # DiInstallDevice may ask for a reboot; a started device does not need one
+
+    def enable(self):
+        self.log.append("enable")
+        return self._enable
+
+    def started(self):
+        self.polls += 1
+        return self.polls >= self.starts_after, "flags 0x180600a"
+
+    def close(self):
+        self.log.append("close")
+
+
+@pytest.fixture
+def keep(monkeypatch):
+    log = []
+
+    def use(**card):
+        monkeypatch.setattr(card_mode, "_CardDevice", lambda: FakeCard(log, **card))
+        return log
+
+    monkeypatch.setattr(card_mode.time, "sleep", lambda s: None)
+    monkeypatch.setattr(card_mode, "current_mode", lambda state=None: "windows")
+    return use
+
+
+def test_windows_mode_keeps_the_device_entries(keep):
+    log = keep(starts_after=3)
+    result = card_mode._windows_keep_entries()
+    assert log == ["disable", "install oem197.inf", "enable", "close"]
+    assert result["mode"] == "windows" and result["reboot_needed"] is False
+    assert "kept the device entries" in result["details"]
+
+
+def test_a_vetoed_disable_changes_nothing(keep):
+    log = keep(disable=0x17)  # CR_REMOVE_VETOED
+    assert card_mode._windows_keep_entries() is None
+    assert log == ["disable", "close"]
+
+
+def test_a_failed_install_enables_the_card_again(keep):
+    log = keep(install_error="DiInstallDevice failed (Windows error 5)")
+    assert card_mode._windows_keep_entries() is None
+    assert log == ["disable", "install oem197.inf", "enable", "close"]
+
+
+def test_a_card_that_does_not_start_is_left_to_the_fallback(keep, monkeypatch):
+    keep(starts_after=10**9)
+    clock = iter(range(0, 1000, 5))
+    monkeypatch.setattr(card_mode.time, "monotonic", lambda: next(clock))
+    assert card_mode._windows_keep_entries() is None
+
+
+def test_install_mode_falls_back_to_uninstalling(monkeypatch):
+    calls = []
+    monkeypatch.setattr(card_mode, "is_admin", lambda: True)
+    monkeypatch.setattr(card_mode, "_windows_keep_entries", lambda: calls.append("keep"))
+    monkeypatch.setattr(card_mode, "_windows_fresh", lambda: calls.append("fresh") or {"mode": "windows"})
+    assert card_mode.install_mode("windows") == {"mode": "windows"}
+    assert calls == ["keep", "fresh"]

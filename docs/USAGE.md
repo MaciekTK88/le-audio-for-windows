@@ -3,8 +3,8 @@
 The tray app `leaudio-tray` does everything in the background: it loads the
 Bluetooth card, connects your LE Audio headphones or earbuds when they come
 out of the case or are switched on, plays Windows audio on them and lets go
-when they go back. Windows sees a normal sound output (called **AZ100** in
-this guide; any name works). The earbud buttons control Windows media.
+when they go back. Windows sees a normal sound output (called **LE Audio**,
+the app's default; any name works). The earbud buttons control Windows media.
 
 Prerequisites (done once, see `STAGE1_GUIDE.md` and `STATUS.md`): an Intel
 AX2xx Bluetooth card on WinUSB and `scripts/setup.ps1` has run. Pair
@@ -19,7 +19,7 @@ standard (BAP, PACS, ASCS, CSIS, MCP); stereo headsets that are one device
 are supported (both channels in one stream, or one stream per side) but
 have only been tested against simulated devices so far.
 
-## 1. The AZ100 sound output (once, needs admin)
+## 1. The LE Audio sound output (once, needs admin)
 
 Windows cannot have a Bluetooth audio device while the card is on WinUSB, so
 a virtual sound card stands in for it. Apps play to it; `leaudio-tray` captures
@@ -30,10 +30,10 @@ output.
    unzip it, right-click `VBCABLE_Setup_x64.exe` > *Run as administrator* >
    **Install Driver**. Reboot.
 2. *Control Panel > Sound > Playback*: select **CABLE Input** > *Properties*:
-   - *General*: rename it to `AZ100`; *Change...* the icon to headphones.
+   - *General*: rename it to `LE Audio`; *Change...* the icon to headphones.
    - *Advanced*: **2 channel, 24 bit, 48000 Hz** (the stream needs 48 kHz).
 3. Optional: *Recording* tab, disable **CABLE Output** (nothing uses it).
-4. *Settings > System > Sound >* the AZ100 device: **Audio enhancements: Off**
+4. *Settings > System > Sound >* the LE Audio device: **Audio enhancements: Off**
    (and Spatial audio off). Loopback records after Windows' sound effects:
    with Realtek's effects on, "Realtek Digital Output" sounded like a big room
    in the earbuds. The tray warns when they are on.
@@ -68,13 +68,13 @@ that shows up is used.
 
 - Take the earbuds out of the case: they connect within a few seconds, and
   the sound starts about 8 s later. With **Switch Windows output
-  automatically** ticked (default), Windows' default output becomes AZ100,
+  automatically** ticked (default), Windows' default output becomes LE Audio,
   so Spotify, browsers and games that follow the default play on the earbuds.
   Put them back: the stream stops and the previous output comes back.
 - One earbud out: it gets a mono mix of both channels.
-- Volume: the AZ100 output's volume in Windows is the earbud volume.
+- Volume: the LE Audio output's volume in Windows is the earbud volume.
 - A game that picks its output only at start: start it after the earbuds are
-  connected, or choose AZ100 in the game.
+  connected, or choose LE Audio in the game.
 - Earbud buttons: play/pause, next, previous control what Windows' media
   flyout controls (Spotify, browsers, ...). Volume gestures change the
   earbuds' own volume.
@@ -98,14 +98,14 @@ that shows up is used.
 
 | Red status | What to do |
 |---|---|
-| No playback device named 'AZ100' | Section 1, or set `device` in `state/service.json` |
+| No playback device named 'LE Audio' | Section 1, or set `device` in `state/service.json` |
 | (blue) "Turn off Audio enhancements ... they add reverb" | Section 1, step 4 |
 | ... runs at 44100 Hz, the stream needs 48000 Hz | Section 1, step 2, *Advanced* |
 | (purple, not red) Windows Bluetooth mode | Tray > *Card mode* > *LE Audio* (also after Windows Update put Intel's driver back) |
 | Could not open usb:8087:0033 ... | Another tool uses the card; close it |
 | No earbuds / no bond ... | Pair once: `leaudio-earbuds-info` |
 
-## Card modes: AZ100 or Bose
+## Card modes: LE Audio or Windows Bluetooth
 
 The card can serve either our LE Audio stack or Windows' own Bluetooth, one
 at a time. Tray menu > **Card mode**:
@@ -113,13 +113,14 @@ at a time. Tray menu > **Card mode**:
 - **LE Audio headphones (this app)**: what everything above describes. The tray icon's
   **Bluetooth** item (or a left click on the icon) turns our Bluetooth on or
   off; off lets go of the card, so the earbuds are free for your phone.
-- **Windows Bluetooth (Bose and other devices)**: the card goes back to
-  Intel's driver. Windows' Bluetooth icon, toggle and settings come back, the
-  Bose connects as usual (AAC, microphone), and so do mice or phones. The tray
-  icon turns purple; a left click opens Windows' Bluetooth settings. The AZ100
-  can connect here too, as an ordinary (not low-latency) Bluetooth headset.
+- **Windows Bluetooth (other Bluetooth devices)**: the card goes back to
+  Intel's driver. Windows' Bluetooth icon, toggle and settings come back;
+  Bluetooth Classic headphones connect as usual (AAC, microphone), and so do
+  mice or phones. The tray icon turns purple; a left click opens Windows'
+  Bluetooth settings. LE Audio earbuds can connect here too, as an ordinary
+  (not low-latency) Bluetooth headset.
 
-A switch takes 2–7 s (plus about 15 s until the AZ100 plays). Installing a
+A switch takes 2–7 s (plus about 15 s until the earbuds play). Installing a
 driver needs admin rights, so when you run the app from source (this guide)
 **every switch asks for admin rights** (a UAC prompt). Only the installed app
 in Program Files ([INSTALL.md](INSTALL.md)) switches without a prompt after

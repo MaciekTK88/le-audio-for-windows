@@ -2,7 +2,7 @@
 
     leaudio-card-mode status        which mode the card is in, and the drivers
     leaudio-card-mode le            WinUSB: leaudio-tray / Bumble own the card (LE Audio)
-    leaudio-card-mode windows       Intel driver: Windows Bluetooth (Bose, mouse, phone, ...)
+    leaudio-card-mode windows       Intel driver: Windows Bluetooth (other headphones, mouse, phone, ...)
     leaudio-card-mode setup         one-time admin setup for switching without prompts
     leaudio-card-mode remove-setup  undo the setup
 
@@ -12,7 +12,10 @@ the libwdi WinUSB package Zadig made, or Intel's newest Bluetooth package.
 This is Device Manager's "Let me pick from a list" (SetupAPI
 DiInstallDevice), limited to USB 8087:0033: the code refuses any other
 device and any package that is not one of those two kinds. Nothing is
-written to the card.
+written to the card. Towards Windows Bluetooth the card is disabled first
+and enabled after the install, so the paired devices keep their device
+entries (`_windows_keep_entries`); if that fails, the card's device entry
+is uninstalled and Windows detects it again (`_windows_fresh`).
 
 Installing a driver needs admin rights, so each switch asks for them (UAC).
 Only the installed app, in a folder that only administrators can change
@@ -48,7 +51,7 @@ logger = logging.getLogger(__name__)
 CARD_PREFIX = f"USB\\VID_{CARD_VID:04X}&PID_{CARD_PID:04X}\\"
 MODES = {
     "le": "LE Audio headphones (this app)",
-    "windows": "Windows Bluetooth (Bose and other devices)",
+    "windows": "Windows Bluetooth (other Bluetooth devices)",
 }
 # Driver services of Windows' own Bluetooth on the card (as driver_check.classify).
 WINDOWS_SERVICES = frozenset({"bthusb", "ibtusb"})
@@ -90,6 +93,11 @@ DIGCF_PRESENT = 0x2
 DIGCF_ALLCLASSES = 0x4
 ERROR_NO_MORE_ITEMS = 259
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+# cfgmgr32
+CR_SUCCESS = 0
+CM_DISABLE_UI_NOT_OK = 0x4  # no veto dialog; without CM_DISABLE_PERSIST it ends at a reboot
+DN_STARTED = 0x8
+DN_HAS_PROBLEM = 0x400
 
 
 class GUID(ctypes.Structure):
@@ -142,6 +150,18 @@ def _setupapi() -> Any:
         ctypes.c_void_p, ctypes.POINTER(SP_DEVINFO_DATA), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
         ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
     return api
+
+
+def _cfgmgr() -> Any:
+    cfgmgr = ctypes.WinDLL("cfgmgr32", use_last_error=True)
+    cfgmgr.CM_Disable_DevNode.argtypes = [wintypes.DWORD, wintypes.ULONG]
+    cfgmgr.CM_Disable_DevNode.restype = wintypes.DWORD
+    cfgmgr.CM_Enable_DevNode.argtypes = [wintypes.DWORD, wintypes.ULONG]
+    cfgmgr.CM_Enable_DevNode.restype = wintypes.DWORD
+    cfgmgr.CM_Get_DevNode_Status.argtypes = [
+        ctypes.POINTER(wintypes.ULONG), ctypes.POINTER(wintypes.ULONG), wintypes.DWORD, wintypes.ULONG]
+    cfgmgr.CM_Get_DevNode_Status.restype = wintypes.DWORD
+    return cfgmgr
 
 
 def _present_cards(api: Any, handle: Any) -> list[tuple[str, SP_DEVINFO_DATA]]:
@@ -280,6 +300,21 @@ class _CardDevice:
             raise ModeError(f"DiInstallDevice failed (Windows error {ctypes.get_last_error()})")
         return bool(need_reboot.value)
 
+    def disable(self) -> int:
+        """Device Manager's "Disable device" until the next reboot (admin).
+        Returns the CONFIGRET (CR_SUCCESS, or e.g. CR_REMOVE_VETOED)."""
+        return int(_cfgmgr().CM_Disable_DevNode(self.data.DevInst, CM_DISABLE_UI_NOT_OK))
+
+    def enable(self) -> int:
+        return int(_cfgmgr().CM_Enable_DevNode(self.data.DevInst, 0))
+
+    def started(self) -> tuple[bool, str]:
+        """(running without a problem, details) from the device node."""
+        flags, problem = wintypes.ULONG(0), wintypes.ULONG(0)
+        status = _cfgmgr().CM_Get_DevNode_Status(ctypes.byref(flags), ctypes.byref(problem), self.data.DevInst, 0)
+        running = status == CR_SUCCESS and bool(flags.value & DN_STARTED) and not flags.value & DN_HAS_PROBLEM
+        return running, f"CONFIGRET {status:#x}, flags {flags.value:#x}, problem {problem.value}"
+
     def uninstall(self) -> bool:
         """Device Manager's "Uninstall device" without deleting any driver
         package (admin). Returns whether Windows wants a reboot."""
@@ -379,6 +414,58 @@ def scan_for_hardware() -> None:
     logger.info("scan-devices exit %s", scan.returncode)
 
 
+KEEP_START_TIMEOUT_S = 20.0
+
+
+def _windows_keep_entries() -> dict[str, Any] | None:
+    """Windows mode on the same device entry: disable the card (until the next
+    reboot at most), install Intel's package on it, enable it again.
+
+    The paired devices under the card (headphones, mouse, ...) keep their
+    device entries, so Windows only starts them again. After an uninstall
+    (`_windows_fresh`) Windows sets each of them up as a new device, with
+    Windows Update driver searches: 21-45 s on 2026-11-30/12-01, during which
+    adding a device in Windows' Bluetooth settings did not work (FINDINGS).
+    Returns None if any step fails; the card is enabled again, and the
+    caller uses `_windows_fresh`."""
+    card = _CardDevice()
+    disabled = False
+    try:
+        option = pick_option("windows", card.options)
+        status = card.disable()
+        logger.info("keeping the device entries: disable %s -> CONFIGRET %#x", card.instance_id, status)
+        if status != CR_SUCCESS:
+            return None
+        disabled = True
+        reboot = card.install(option)
+        logger.info("installed %s %s (%s) on the disabled card; reboot needed: %s",
+                    option.provider, option.version, option.inf_name, reboot)
+        status = card.enable()
+        disabled = False
+        logger.info("enable -> CONFIGRET %#x", status)
+        if status != CR_SUCCESS:
+            return None
+        deadline = time.monotonic() + KEEP_START_TIMEOUT_S
+        details = ""
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            running, details = card.started()
+            if running and current_mode() == "windows":
+                # Running without a problem: whatever DiInstallDevice said, no reboot is needed.
+                logger.info("Intel's driver runs on the same device entry (%s)", details)
+                return {"mode": "windows", "driver": f"{option.provider} {option.version} ({option.inf_name})",
+                        "reboot_needed": False, "details": "kept the device entries (disable, install, enable)"}
+        logger.warning("the card did not start on Intel's driver within %.0f s (%s)", KEEP_START_TIMEOUT_S, details)
+        return None
+    except (ModeError, OSError) as error:
+        logger.warning("keeping the device entries did not work: %s", error)
+        return None
+    finally:
+        if disabled:
+            logger.info("enable again -> CONFIGRET %#x", card.enable())
+        card.close()
+
+
 def _windows_fresh() -> dict[str, Any] | None:
     """Windows mode the way docs/ROLLBACK.md does it by hand: uninstall the
     card's device entry (all driver packages stay) and scan for hardware.
@@ -411,7 +498,10 @@ def install_mode(mode: str) -> dict[str, Any]:
     if not is_admin():
         raise ModeError("installing a driver needs admin rights")
     if mode == "windows":
-        result = _windows_fresh()
+        result = _windows_keep_entries()
+        if result is None:
+            logger.info("falling back to uninstalling the device entry")
+            result = _windows_fresh()
         if result is not None:
             return result
     card = _CardDevice()
