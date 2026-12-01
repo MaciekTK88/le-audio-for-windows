@@ -74,6 +74,8 @@ def test_setupapi_finds_the_card_and_its_two_kinds_of_driver():
     options = [card_mode.DriverOption(**o) for o in found["options"]]
     assert found["instance_id"].upper().startswith(card_mode.CARD_PREFIX)
     assert card_mode.pick_option("windows", options).provider.startswith("Intel")
+    if not any(o.provider.lower() == "libwdi" for o in options):
+        pytest.skip("Zadig has not run on this PC: no WinUSB package yet")
     assert card_mode.pick_option("le", options).winusb
 
 

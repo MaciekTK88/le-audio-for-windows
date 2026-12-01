@@ -257,3 +257,45 @@ def test_app_icon_has_every_size(tmp_path):
 
     path = appicon.ensure_icon(tmp_path / "app.ico")
     assert set(Image.open(path).info["sizes"]) == {(s, s) for s in appicon.ICO_SIZES}
+
+
+def test_the_output_is_found_by_its_name_not_by_a_part_of_another():
+    match = audio_output.name_matches
+    assert match("LE Audio", "LE Audio (VB-Audio Virtual Cable)")
+    assert match("Realtek Digital Output", "Realtek Digital Output (Realtek USB Audio)")
+    assert match("realtek digital output (realtek usb audio)", "Realtek Digital Output (Realtek USB Audio)")
+    assert not match("LE Audio", "Speakers (Apple Audio Device)")  # contains "le audio"
+    assert not match("LE Audio", "LE Audio 2 (VB-Audio Virtual Cable)")
+    assert not match("", "Speakers (Realtek(R) Audio)")
+
+
+def test_a_capture_that_finds_no_device_lets_go_of_portaudio(monkeypatch):
+    import sys
+
+    import pytest
+
+    from leaudio import capture
+
+    class FakePyAudio:
+        terminated = False
+
+        def get_loopback_device_info_generator(self):
+            return iter([{"name": "Speakers (Apple Audio Device) [Loopback]", "index": 3}])
+
+        def terminate(self):
+            FakePyAudio.terminated = True
+
+    monkeypatch.setitem(sys.modules, "pyaudiowpatch", types.SimpleNamespace(PyAudio=FakePyAudio))
+    with pytest.raises(RuntimeError, match="No loopback device matches 'LE Audio'"):
+        capture.LoopbackCapture("LE Audio", 48000)
+    assert FakePyAudio.terminated
+
+
+def test_card_mode_and_driver_check_agree_on_windows_drivers(monkeypatch):
+    from leaudio import card_mode, driver_check
+
+    for service_name in ("BTHUSB", "ibtusb"):
+        monkeypatch.setattr(card_mode, "card_service", lambda s=service_name: s)
+        assert card_mode.current_mode() == "windows"
+        device = driver_check.PnpDevice("id", None, None, None, True, service_name, None, None)
+        assert driver_check.classify([device]) == driver_check.WINDOWS_BT

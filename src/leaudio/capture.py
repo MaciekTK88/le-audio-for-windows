@@ -19,6 +19,8 @@ import time
 from array import array
 from typing import Any
 
+from leaudio import audio_output
+
 logger = logging.getLogger(__name__)
 
 
@@ -235,16 +237,21 @@ class LoopbackCapture:
         self.pa = pa.PyAudio()
         self.rate = rate
         self.block_frames = block_frames
-        self.device = self._find_device(device)
         self.stream = None
         self.callbacks = 0
+        try:
+            self.device = self._find_device(device)
+        except BaseException:
+            self.pa.terminate()  # stop() is never called for an object that was not made
+            raise
 
     def _find_device(self, wanted: str | None) -> dict[str, Any]:
         loopbacks = list(self.pa.get_loopback_device_info_generator())
         if not loopbacks:
             raise RuntimeError("No WASAPI loopback devices found")
         if wanted:
-            matches = [d for d in loopbacks if wanted.lower() in d["name"].lower()]
+            matches = [d for d in loopbacks
+                       if audio_output.name_matches(wanted, d["name"].removesuffix(" [Loopback]"))]
             if not matches:
                 names = ", ".join(d["name"] for d in loopbacks)
                 raise RuntimeError(f"No loopback device matches {wanted!r}. Available: {names}")

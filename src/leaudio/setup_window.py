@@ -67,7 +67,7 @@ def read_card() -> str:
     kind = service.lower()
     if kind == "winusb":
         return "le"
-    if kind == "bthusb":
+    if kind in card_mode.WINDOWS_SERVICES:
         return "windows-ready" if card_mode.winusb_package_available() else "windows"
     return "other"
 
@@ -84,7 +84,7 @@ def read_checks(service: Any) -> Checks:
         card=read_card(),
         firmware=fetch_firmware.is_ready(paths.FIRMWARE_DIR),
         device=device,
-        device_found=any(device.lower() in name.lower() for name in outputs),
+        device_found=any(audio_output.name_matches(device, name) for name in outputs),
         outputs=outputs,
         saved=[entry.name for entry in headphones.load(service.state_dir)],
     )

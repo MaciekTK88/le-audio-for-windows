@@ -50,6 +50,8 @@ MODES = {
     "le": "LE Audio headphones (this app)",
     "windows": "Windows Bluetooth (Bose and other devices)",
 }
+# Driver services of Windows' own Bluetooth on the card (as driver_check.classify).
+WINDOWS_SERVICES = frozenset({"bthusb", "ibtusb"})
 TASK_PATH = "\\LE Audio for Windows\\"
 OLD_TASK_PATHS = ("\\AZ100\\",)  # before the rename (2026-12-01); they ran az100.card_mode
 TASK_NAMES = {"le": "Card mode LE Audio", "windows": "Card mode Windows Bluetooth"}
@@ -73,7 +75,8 @@ def current_mode(state: driver_check.CardDriverState | None = None) -> str | Non
         except (OSError, ModeError):
             state = driver_check.read_state()  # slower: PowerShell
         else:
-            return {"winusb": "le", "bthusb": "windows"}.get((service or "").lower())
+            kind = (service or "").lower()
+            return "le" if kind == "winusb" else "windows" if kind in WINDOWS_SERVICES else None
     return {driver_check.WINUSB: "le", driver_check.WINDOWS_BT: "windows"}.get(state.kind)
 
 

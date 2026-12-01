@@ -68,7 +68,7 @@ def classify(devices: list[PnpDevice]) -> str:
     service = (present[0].service or "").lower()
     if service == "winusb":
         return WINUSB
-    if service in ("bthusb", "ibtusb"):
+    if service in ("bthusb", "ibtusb"):  # also card_mode.WINDOWS_SERVICES
         return WINDOWS_BT
     return OTHER
 

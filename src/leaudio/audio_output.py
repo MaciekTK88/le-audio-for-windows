@@ -25,16 +25,25 @@ def com_thread() -> None:
     comtypes.CoInitialize()
 
 
+def name_matches(wanted: str, friendly: str) -> bool:
+    """Whether the Windows endpoint name `friendly` ("LE Audio (VB-Audio
+    Virtual Cable)") is the device the user calls `wanted`: the whole name,
+    or the device's own part before the adapter in brackets. Not any name
+    that merely contains it: "Speakers (Apple Audio Device)" contains
+    "le audio", and the app made such a device the default and captured it."""
+    wanted, friendly = wanted.strip().lower(), friendly.strip().lower()
+    return bool(wanted) and (friendly == wanted or friendly.startswith(wanted + " ("))
+
+
 def find_output(name: str) -> dict[str, str] | None:
-    """The active playback endpoint whose name contains `name`."""
+    """The active playback endpoint called `name` (name_matches)."""
     from pycaw.constants import DEVICE_STATE, EDataFlow
     from pycaw.pycaw import AudioUtilities
 
-    wanted = name.lower()
     for device in AudioUtilities.GetAllDevices(
         data_flow=EDataFlow.eRender.value, device_state=DEVICE_STATE.ACTIVE.value
     ):
-        if device.FriendlyName and wanted in device.FriendlyName.lower():
+        if device.FriendlyName and name_matches(name, device.FriendlyName):
             return {"id": device.id, "name": device.FriendlyName}
     return None
 
