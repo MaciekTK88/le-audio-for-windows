@@ -55,15 +55,15 @@ class _LogStream(io.TextIOBase):
 def saved_headphones_items(pystray: Any, saved: list[Any], forget: Any) -> list[Any]:
     """The "Saved headphones" submenu. pystray accepts actions with at most
     two parameters (icon, item), so each Forget gets its own closure."""
-    def forget_action(name: str) -> Any:
-        return lambda _icon, _item: forget(name)
+    def forget_action(entry: Any) -> Any:
+        return lambda _icon, _item: forget(entry)
 
     if not saved:
         return [pystray.MenuItem("(none yet)", None, enabled=False)]
     items = []
     for entry in saved:
         label = f"{entry.name} ({len(entry.members)} earbuds)" if len(entry.members) > 1 else entry.name
-        items.append(pystray.MenuItem(label, pystray.Menu(pystray.MenuItem("Forget", forget_action(entry.name)))))
+        items.append(pystray.MenuItem(label, pystray.Menu(pystray.MenuItem("Forget", forget_action(entry)))))
     return items
 
 
@@ -224,11 +224,11 @@ def main(argv: list[str] | None = None) -> None:
         else:
             service.set_bluetooth(not config.bluetooth_on)
 
-    def confirm_forget(name: str) -> None:
+    def confirm_forget(entry: Any) -> None:
         def ask() -> None:
-            text = f"Forget {name}? You can pair them again later."
+            text = f"Forget {entry.name}? You can pair them again later."
             if ctypes.windll.user32.MessageBoxW(None, text, "LE Audio for Windows", 0x4 | 0x20) == 6:  # yes
-                service.forget(name)
+                service.forget(entry.members)
 
         threading.Thread(target=ask, daemon=True).start()
 

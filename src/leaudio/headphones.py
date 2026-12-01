@@ -15,6 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from leaudio.paths import write_text_atomic
+
 FILE_NAME = "headphones.json"
 LEGACY_NAME = "earbuds.json"
 
@@ -58,13 +60,12 @@ def load(state_dir: Path) -> list[Headphones]:
 
 
 def save(state_dir: Path, items: list[Headphones]) -> None:
-    state_dir.mkdir(parents=True, exist_ok=True)
     data = {"headphones": [dataclasses.asdict(h) for h in items]}
-    (state_dir / FILE_NAME).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    write_text_atomic(state_dir / FILE_NAME, json.dumps(data, indent=2) + "\n")
     if items:  # the command-line tools use the newest
         newest = items[-1]
         legacy = {"sirk": newest.sirk, "members": newest.members, "updated_at": newest.added_at or _now()}
-        (state_dir / LEGACY_NAME).write_text(json.dumps(legacy, indent=2) + "\n", encoding="utf-8")
+        write_text_atomic(state_dir / LEGACY_NAME, json.dumps(legacy, indent=2) + "\n")
 
 
 def add(state_dir: Path, new: Headphones) -> list[Headphones]:
@@ -76,9 +77,11 @@ def add(state_dir: Path, new: Headphones) -> list[Headphones]:
     return items
 
 
-def remove(state_dir: Path, name: str) -> Headphones | None:
+def remove(state_dir: Path, members: list[str]) -> Headphones | None:
+    """Remove the entry with these members (not by name: two pairs of the
+    same model have the same name)."""
     items = load(state_dir)
-    gone = next((h for h in items if h.name == name), None)
+    gone = next((h for h in items if set(h.members) == set(members)), None)
     if gone is not None:
         save(state_dir, [h for h in items if h is not gone])
         if not [h for h in items if h is not gone]:

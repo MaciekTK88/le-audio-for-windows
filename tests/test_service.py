@@ -188,7 +188,7 @@ def test_saved_headphones_menu_builds_with_pystray():
     assert [i.text for i in items] == ["EAH-AZ100 (2 earbuds)", "Headset"]
     forget = list(items[1].submenu.items)[0]
     forget(None)  # what pystray does on a click
-    assert forgotten == ["Headset"]
+    assert forgotten == [saved[1]]
     assert [i.text for i in tray.saved_headphones_items(pystray, [], forgotten.append)] == ["(none yet)"]
 
 

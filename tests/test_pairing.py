@@ -19,9 +19,9 @@ def test_saved_headphones_migrate_add_and_remove(tmp_path):
     assert [h.name for h in items] == ["Headset", "EAH-AZ100"]
     legacy = json.loads((tmp_path / "earbuds.json").read_text(encoding="utf-8"))
     assert legacy["members"] == items[-1].members  # the command-line tools use the newest
-    assert headphones.remove(tmp_path, "Headset").kind == "headset"
+    assert headphones.remove(tmp_path, ["11:22:33:44:55:66/P"]).kind == "headset"
     assert [h.name for h in headphones.load(tmp_path)] == ["EAH-AZ100"]
-    headphones.remove(tmp_path, "EAH-AZ100")
+    headphones.remove(tmp_path, ["AA:AA:AA:AA:AA:01/P", "AA:AA:AA:AA:AA:02/P"])  # any order
     assert headphones.load(tmp_path) == [] and not (tmp_path / "earbuds.json").exists()
 
 
@@ -57,3 +57,38 @@ async def test_pairing_flow_against_a_virtual_earbud(monkeypatch):
     assert result.name == "Virtual Buds" and result.sirk  # SIRK read over the encrypted link
     assert result.members == [str(connection.peer_address)]  # the other earbud never showed up
     assert states[0] == "pairing" and flow.state.phase == "done"
+
+
+def test_forget_picks_the_entry_by_its_members_not_its_name(tmp_path):
+    first = headphones.Headphones("EAH-AZ100", ["AA:AA:AA:AA:AA:01/P", "AA:AA:AA:AA:AA:02/P"])
+    second = headphones.Headphones("EAH-AZ100", ["AA:AA:AA:AA:AA:03/P", "AA:AA:AA:AA:AA:04/P"])
+    headphones.add(tmp_path, first)
+    headphones.add(tmp_path, second)
+    assert headphones.remove(tmp_path, second.members).members == second.members
+    assert [h.members for h in headphones.load(tmp_path)] == [first.members]
+
+
+def test_state_files_are_replaced_whole(tmp_path, monkeypatch):
+    import os
+
+    from leaudio import paths, service
+
+    headphones.add(tmp_path, headphones.Headphones("Headset", ["AA:AA:AA:AA:AA:05/P"]))
+    service.Config(device="Speakers").save(tmp_path)
+
+    def crash(src, dst):  # power lost before the new file took the old one's place
+        raise OSError("crash")
+
+    monkeypatch.setattr(paths.os, "replace", crash)
+    for broken_save in (lambda: headphones.add(tmp_path, headphones.Headphones("New", ["AA:AA:AA:AA:AA:06/P"])),
+                        lambda: service.Config(device="Other").save(tmp_path)):
+        try:
+            broken_save()
+        except OSError:
+            pass
+    monkeypatch.setattr(paths.os, "replace", os.replace)
+    assert [h.name for h in headphones.load(tmp_path)] == ["Headset"]  # the old file, whole
+    assert service.Config.load(tmp_path).device == "Speakers"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["earbuds.json", "headphones.json", "service.json"]
+    (tmp_path / "service.json").write_text("[]", encoding="utf-8")  # valid JSON, wrong shape
+    assert service.Config.load(tmp_path) == service.Config()

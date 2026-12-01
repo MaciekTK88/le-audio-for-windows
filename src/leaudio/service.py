@@ -27,6 +27,7 @@ from bumble.device import Connection, Device
 from leaudio import (
     audio_output, capture, card_mode, controls, earbuds_info, headphones, link, pairing, play, unicast,
 )
+from leaudio.paths import write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -77,13 +78,13 @@ class Config:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return cls()
+        if not isinstance(data, dict):
+            return cls()
         known = {f.name for f in dataclasses.fields(cls)}
         return cls(**{k: v for k, v in data.items() if k in known})
 
     def save(self, state_dir: Path) -> None:
-        state_dir.mkdir(parents=True, exist_ok=True)
-        path = state_dir / CONFIG_NAME
-        path.write_text(json.dumps(dataclasses.asdict(self), indent=2), encoding="utf-8")
+        write_text_atomic(state_dir / CONFIG_NAME, json.dumps(dataclasses.asdict(self), indent=2))
 
 
 @dataclasses.dataclass
@@ -152,9 +153,9 @@ class Service:
         """"pair" <address>, "scan" (again) or "stop" (close pairing)."""
         self._call(lambda: self._do_pairing_command(command, argument))
 
-    def forget(self, name: str) -> None:
-        """Remove saved headphones and their bonds."""
-        self._call(lambda: asyncio.ensure_future(self._forget(name)))
+    def forget(self, members: list[str]) -> None:
+        """Remove saved headphones (the entry with these members) and their bonds."""
+        self._call(lambda: asyncio.ensure_future(self._forget(members)))
 
     def saved_headphones(self) -> list[headphones.Headphones]:
         return headphones.load(self.state_dir)
@@ -199,8 +200,8 @@ class Service:
             self.pairing_state = None
             self._release()
 
-    async def _forget(self, name: str) -> None:
-        gone = headphones.remove(self.state_dir, name)
+    async def _forget(self, members: list[str]) -> None:
+        gone = headphones.remove(self.state_dir, members)
         if gone is None:
             return
         keystore = earbuds_info.JsonKeyStore(

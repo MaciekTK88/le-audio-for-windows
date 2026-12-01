@@ -50,7 +50,7 @@ from bumble.transport.common import TransportInitError
 from leaudio import driver_check, le_audio
 from leaudio.ascs_client import AseClient
 from leaudio.intel_card import make_driver
-from leaudio.paths import CARD_TRANSPORT, REPORTS_DIR, STATE_DIR, use_project_firmware_dir
+from leaudio.paths import CARD_TRANSPORT, REPORTS_DIR, STATE_DIR, use_project_firmware_dir, write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +92,7 @@ def load_identity(state_dir: Path) -> dict[str, str]:
         "address": ":".join(f"{b:02X}" for b in raw),
         "irk": secrets.token_bytes(16).hex(),
     }
-    state_dir.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
+    write_text_atomic(path, json.dumps(identity, indent=2) + "\n")
     return identity
 
 
