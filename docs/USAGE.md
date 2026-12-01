@@ -120,7 +120,8 @@ at a time. Tray menu > **Card mode**:
   Bluetooth Classic headphones connect as usual (AAC, microphone), and so do
   mice or phones. The tray icon turns purple; a left click opens Windows'
   Bluetooth settings. LE Audio earbuds can connect here too, as an ordinary
-  (not low-latency) Bluetooth headset.
+  (not low-latency) Bluetooth headset. Paired devices stay set up, so they
+  reconnect within seconds of a switch.
 
 A switch takes 2–7 s (plus about 15 s until the earbuds play). Installing a
 driver needs admin rights, so when you run the app from source (this guide)
