@@ -1,10 +1,12 @@
 # Status
 
-Last update: 2026-11-30
+Last update: 2026-12-01
 
 ## Where we are
 
 **2026-12-01: prepared for GitHub** (`README.md`, Apache-2.0 `LICENSE`, `THIRD_PARTY_NOTICES.md`, fresh history; see `DECISIONS.md` and `CLAUDE.md`, "The repository is public").
+
+**2026-12-01: fixes from the code review (task 15).** Prompt-free card switching (admin scheduled tasks) only for the installed app in a folder only administrators can change; a checkout asks for admin rights on every switch (`DECISIONS.md`). Reconnecting no longer waits forever for headphones in their case, earbuds that lost our bond are skipped with a "pair again" message instead of restarting the card, pairing works before the sound output is set up, the streaming tweaks (priority, frozen GC) end with each stream, earbud button writes are answered at once, state files are written whole, the tray log hides most of each Bluetooth address. Not yet tested on the card: test list under "Next step".
 
 **Stages 1 and 2 are done, and the first LE Audio stream works (2026-11-30, session 0c84cf41).**
 
@@ -32,6 +34,14 @@ Each stage should answer whether it is worth going further.
 4. **Audio from Windows.** Capture audio from Windows (e.g. VB-Cable), encode to LC3 and send it. Possibly an audio path in Rust or C.
 
 ## Next step
+
+- **On the card, after task 15 (the user):** first remove the old admin tasks (admin PowerShell: `Get-ScheduledTask -TaskPath '\AZ100\','\LE Audio for Windows\' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false`), quit the tray and start it again from the Start menu. Then:
+  1. Earbuds in the case, tray "Waiting for ...": *Card mode > Windows Bluetooth* starts within a few seconds (before: nothing happened until an earbud came out); from a checkout every switch shows a UAC prompt now. Switch back to LE Audio (UAC again); both earbuds play.
+  2. Only one earbud out of the case: within about 10 s the tray streams to it ("... left only (mono)").
+  3. Both out: music plays; play/pause and next/previous on the earbuds work, also two quick presses.
+  4. Earbuds in and out of the case three times: each time they reconnect; Task Manager > Details > Base priority of pythonw.exe is High while streaming and Normal again in the case.
+  5. *Open log*: Bluetooth addresses appear as `XX:XX:XX:XX:..:..`.
+  6. `Get-ScheduledTask -TaskPath '\AZ100\','\LE Audio for Windows\'` lists nothing.
 
 - Installer: the user runs `LE-Audio-for-Windows-0.1.0-setup.exe` once (install, setup guide, uninstall) on this PC; then a fresh PC. Later: code signing (SmartScreen), WinUSB without Zadig (inbox `winusb.inf`, needs a card test), other Intel AX2xx cards.
 
