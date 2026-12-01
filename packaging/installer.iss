@@ -66,15 +66,30 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Paramet
 Filename: "{app}\python\pythonw.exe"; Parameters: "{#TrayParams}"; WorkingDir: "{app}"; \
   Description: "Start {#AppName} (opens the setup guide)"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
-[UninstallRun]
-; Quit the tray, offer to give the card back to Windows Bluetooth, remove the
-; card-mode tasks and this user's shortcuts, offer to delete the user's data.
-Filename: "{app}\python\pythonw.exe"; Parameters: "-m leaudio.uninstall"; WorkingDir: "{app}"; \
-  Flags: waituntilterminated; RunOnceId: "Cleanup"; Check: not UninstallSilent
-Filename: "{app}\python\pythonw.exe"; Parameters: "-m leaudio.uninstall --silent"; WorkingDir: "{app}"; \
-  Flags: waituntilterminated; RunOnceId: "CleanupSilent"; Check: UninstallSilent
-
 [Code]
+{ The uninstall clean-up (leaudio.uninstall): quit the tray, offer to give the
+  card back to Windows Bluetooth, remove the card-mode tasks and this user's
+  shortcuts, offer to delete the user's data. Run from here, not [UninstallRun]:
+  Inno Setup evaluates [UninstallRun] Check functions while installing, where
+  UninstallSilent is not allowed (2026-12-01: "Cannot call UninstallSilent
+  function during Setup" at "Saving uninstall information"). usUninstall comes
+  before any file is removed. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Params: String;
+  ResultCode: Integer;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    Params := '-m leaudio.uninstall';
+    if UninstallSilent then
+      Params := Params + ' --silent';
+    if not Exec(ExpandConstant('{app}\python\pythonw.exe'), Params, ExpandConstant('{app}'),
+                SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Log('leaudio.uninstall could not start: ' + SysErrorMessage(ResultCode));
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Tray: String;

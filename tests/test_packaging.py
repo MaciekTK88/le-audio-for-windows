@@ -164,3 +164,19 @@ def test_set_device_changes_what_the_service_captures(tmp_path):
     svc._do_device("Realtek Digital Output")
     assert svc.config.device == svc.switch.name == "Realtek Digital Output"
     assert service.Config.load(tmp_path).device == "Realtek Digital Output"
+
+
+def test_installer_calls_uninstall_only_functions_only_while_uninstalling():
+    """Inno Setup evaluates the Check functions of [Run] and [UninstallRun]
+    entries while it installs, where UninstallSilent is not allowed: the
+    install failed at "Saving uninstall information" (2026-12-01). Such calls
+    belong in [Code] procedures that run during uninstall."""
+    script = (paths.REPO_ROOT / "packaging" / "installer.iss").read_text(encoding="utf-8")
+    section = ""
+    for line in script.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped.lower()
+        elif section != "[code]" and not stripped.startswith(";"):
+            assert "UninstallSilent" not in line, f"{section}: {stripped}"
+    assert "procedure CurUninstallStepChanged" in script and "-m leaudio.uninstall" in script
