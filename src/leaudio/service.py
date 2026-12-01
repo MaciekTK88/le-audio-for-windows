@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 CONNECT_TRY_S = 4.0  # one connection attempt per earbud while waiting for them
 SECOND_EARBUD_S = 8.0  # after one earbud connected, how long to wait for the other
+REFUSED_RETRY_S = 300.0  # an earbud that refused our keys is tried again after this
 CONFIG_NAME = "service.json"
 
 
@@ -117,6 +118,9 @@ class Service:
         self.current: headphones.Headphones | None = None  # what is connected or streaming
         self._streaming = False
         self.mode: str | None = None  # "le", "windows" or None (unknown), see card_mode
+        # Members that refused our keys (reset, or paired elsewhere): skipped
+        # until this time (time.monotonic) or until they are paired again.
+        self._refused: dict[str, float] = {}
 
     # Called from the tray thread.
     def request_stop(self) -> None:
@@ -209,8 +213,13 @@ class Service:
             except Exception:  # noqa: BLE001 - no bond stored
                 pass
         logger.info("forgot %s (%s)", gone.name, ", ".join(gone.members))
+        for member in gone.members:
+            self._refused.pop(member, None)
         if self.current is not None and set(self.current.members) & set(gone.members):
             self._release()
+
+    def _is_refused(self, member: str) -> bool:
+        return self._refused.get(member, 0.0) > time.monotonic()
 
     def _listening(self) -> bool:
         """Whether to look for and stream to saved headphones (not while pairing)."""
@@ -344,6 +353,8 @@ class Service:
                     try:
                         result = await flow.pair(argument)
                         headphones.add(self.state_dir, result)
+                        for member in result.members:
+                            self._refused.pop(member, None)
                         logger.info("paired %s: %s", result.name, ", ".join(result.members))
                     except Exception:  # noqa: BLE001 - shown in the window
                         logger.exception("pairing failed")
@@ -381,12 +392,11 @@ class Service:
         self._save()
         return message
 
-    def _check_playback_device(self) -> None:
+    def _playback_problem(self) -> str | None:
         if audio_output.find_output(self.config.device) is None:
-            raise link.SetupError(
-                f"No playback device named {self.config.device!r}. Install VB-Cable and rename "
-                "its 'CABLE Input' to that name (docs/USAGE.md)."
-            )
+            return (f"No playback device named {self.config.device!r}: tray menu > Setup guide "
+                    "(VB-CABLE renamed to that name, or another output)")
+        return None
 
     def _options(self) -> link.LinkOptions:
         mode = self.audio_mode
@@ -400,7 +410,6 @@ class Service:
 
     async def _run_card(self) -> None:
         assert self._stop is not None
-        self._check_playback_device()
         options = self._options()
         self._set("starting", "Loading the Bluetooth card")
         server = controls.MediaControlServer() if self.config.earbud_controls else None
@@ -424,15 +433,29 @@ class Service:
                 self._set("setup", "No headphones paired yet: tray menu > Pair new headphones")
                 await self._pause(30)
                 continue
-            self._check_playback_device()
-            connections = await self._wait_for_earbuds(device, saved)
+            usable = [h for h in saved if not all(self._is_refused(m) for m in h.members)]
+            if not usable:
+                names = " and ".join(h.name for h in saved)
+                self._set("setup", f"Pair {names} again (tray menu > Pair new headphones): they no longer "
+                                   "accept this PC (reset, or paired with another device)")
+                await self._pause(30)
+                continue
+            # The card stays loaded while something only the user can fix is
+            # missing, so pairing still works meanwhile.
+            problem = self._playback_problem()
+            if problem:
+                self._set("setup", problem)
+                await self._pause(15)
+                continue
+            connections = await self._wait_for_earbuds(device, usable)
             if not connections:
                 continue
             try:
                 await self._stream(transport, device, connections, options)
                 failures = 0
-            except link.SetupError:
-                raise
+            except link.SetupError as error:  # the sound output, not the card
+                self._set("setup", str(error))
+                await self._pause(15)
             except (Exception, asyncio.CancelledError) as error:  # noqa: BLE001
                 if isinstance(error, asyncio.CancelledError) and not unicast.cancelled_inside():
                     raise
@@ -458,14 +481,22 @@ class Service:
         while self._listening():
             candidates = chosen.members if chosen else [m for h in saved for m in h.members]
             for member in candidates:
-                if member in connected or not self._listening():
+                if member in connected or self._is_refused(member) or not self._listening():
                     continue
                 if first_at is not None and time.monotonic() - first_at > SECOND_EARBUD_S:
                     break
                 try:
                     connection = await link.connect_member(device, member, timeout=CONNECT_TRY_S)
-                except (core.TimeoutError, core.ConnectionError, asyncio.TimeoutError):
-                    continue  # still in the case / off
+                except (core.TimeoutError, core.ConnectionError, asyncio.TimeoutError, link.PeerLeft):
+                    continue  # still in the case / off / gone again
+                except link.LostBond as error:
+                    owner = next(h for h in saved if member in h.members)
+                    logger.warning("%s: %s", owner.name, error)
+                    self._refused[member] = time.monotonic() + REFUSED_RETRY_S
+                    continue
+                except core.ProtocolError as error:  # another refusal: try again next round
+                    logger.warning("connecting %s failed: %r", member, error)
+                    continue
                 logger.info("connected %s", member)
                 connected[member] = connection
                 chosen = chosen or next(h for h in saved if member in h.members)
@@ -473,10 +504,12 @@ class Service:
                 first_at = first_at or time.monotonic()
                 self._set("connecting", f"{chosen.name}: connected {len(connected)} of {len(chosen.members)}")
                 break  # look at the chosen set's other members next
-            done = chosen is not None and len(connected) == len(chosen.members)
+            done = chosen is not None and all(m in connected or self._is_refused(m) for m in chosen.members)
             late = first_at is not None and time.monotonic() - first_at > SECOND_EARBUD_S
             if done or late:
                 break
+            if not any(not self._is_refused(m) for h in saved for m in h.members):
+                break  # all of them refused our keys: _serve_card says so
         # One may have dropped again (back into the case) while we waited.
         alive = [c for c in connected.values() if c.handle in device.connections]
         if not self._listening():

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import usb1
-from bumble import hci
+from bumble import core, hci
 from bumble.device import Connection, Device
 from bumble.transport import open_transport
 from bumble.transport.common import TransportInitError
@@ -32,6 +32,23 @@ SETTINGS = {s.name: s for s in le_audio.BAP_LC3_SETTINGS}
 
 class SetupError(Exception):
     pass
+
+
+# The headphones refuse our keys: they were reset, or paired with something
+# that took our bond's place. Pairing them again is the fix.
+LOST_BOND_ERRORS = frozenset({hci.HCI_PIN_OR_KEY_MISSING_ERROR, hci.HCI_AUTHENTICATION_FAILURE_ERROR})
+
+
+class LostBond(SetupError):
+    """`member` has no bond here, or no longer accepts ours."""
+
+    def __init__(self, member: str, detail: str) -> None:
+        super().__init__(f"{member} no longer accepts this PC ({detail}): pair it again")
+        self.member = member
+
+
+class PeerLeft(Exception):
+    """The link dropped while connecting (back into the case, out of range)."""
 
 
 @dataclasses.dataclass
@@ -71,6 +88,8 @@ async def connect_bonded(device: Device, members: list[str]) -> list[Connection]
         print(f"Connecting to {member}...")
         try:
             connection = await connect_member(device, member)
+        except LostBond as error:
+            raise SetupError(f"{error} with: leaudio-earbuds-info --forget") from error
         except SetupError:
             raise
         except Exception as error:
@@ -148,22 +167,76 @@ async def _open_card_transport(options: LinkOptions, retry: bool) -> Any:
         except (TransportInitError, usb1.USBError, ValueError) as error:
             last = error
     raise SetupError(
-        f"Could not open {options.transport}: {last!r}. If the LE Audio for Windows tray app "
-        "(leaudio-tray) is running, it holds the card: quit it from the tray first."
+        f"Could not open the Bluetooth card ({options.transport}: {last!r}). Another program may be "
+        "using it, for example a second copy of this app or one of its command-line tools."
     ) from last
 
 
+async def connect_bounded(device: Device, address: hci.Address, timeout: float) -> Connection:
+    """device.connect() that gives up after about `timeout` in every case.
+
+    When the keystore has the peer's IRK, Bumble (c58b8f6, connect_le) first
+    scans for an advertisement that resolves to `address`, with no time limit
+    (find_peer_by_identity_address), and `timeout` covers only the LE Create
+    Connection after it: headphones in their case kept the caller waiting
+    forever. That scan is safe to cancel (it stops scanning when it ends).
+    The Create Connection is not (the controller would go on connecting,
+    earbuds_info.connect_and_secure), so this cancels only while Bumble is
+    still scanning and leaves the rest to Bumble's own timeout.
+    """
+    loop = asyncio.get_running_loop()
+    attempt = asyncio.ensure_future(device.connect(address, timeout=timeout))
+    give_up = loop.time() + timeout
+    try:
+        while True:
+            done, _ = await asyncio.wait({attempt}, timeout=0.1)
+            if done:
+                return attempt.result()
+            if loop.time() >= give_up and device.is_scanning and not device.is_le_connecting:
+                attempt.cancel()
+                await asyncio.wait({attempt})
+                if attempt.cancelled():
+                    raise core.TimeoutError()
+                return attempt.result()  # it finished just before the cancel
+    except asyncio.CancelledError:
+        attempt.cancel()
+        raise
+
+
 async def connect_member(device: Device, member: str, timeout: float = 20) -> Connection:
-    """Connect and encrypt one bonded earbud (raises if it does not show up)."""
+    """Connect and encrypt one bonded earbud. Raises core.TimeoutError if it
+    does not show up within about `timeout`, LostBond if we have no bond or it
+    refuses ours, PeerLeft if the link drops while encrypting."""
     address = parse_member(member)
     if device.keystore is None or await device.keystore.get(str(address)) is None:
-        raise SetupError(f"No bond for {member}. Pair first: leaudio-earbuds-info --forget")
-    connection = await device.connect(address, timeout=timeout)
+        raise LostBond(member, "no bond stored")
+    connection = await connect_bounded(device, address, timeout)
+    reasons: list[int] = []
+
+    def on_disconnection(reason: int) -> None:
+        reasons.append(reason)
+
+    connection.on(connection.EVENT_DISCONNECTION, on_disconnection)
     try:
         await asyncio.wait_for(connection.encrypt(), 20)
+    except hci.HCI_Error as error:
+        await disconnect_quietly(connection)
+        if error.error_code in LOST_BOND_ERRORS:
+            raise LostBond(member, hci.HCI_Constant.error_name(error.error_code)) from error
+        raise
+    except asyncio.CancelledError:
+        # Bumble cancels the encryption when the link drops (cancel_on_disconnection).
+        await disconnect_quietly(connection)
+        if not unicast.cancelled_inside():
+            raise
+        if reasons and reasons[0] in LOST_BOND_ERRORS:
+            raise LostBond(member, hci.HCI_Constant.error_name(reasons[0])) from None
+        raise PeerLeft(f"{member} disconnected while encrypting") from None
     except BaseException:
         await disconnect_quietly(connection)
         raise
+    finally:
+        connection.remove_listener(connection.EVENT_DISCONNECTION, on_disconnection)
     return connection
 
 
