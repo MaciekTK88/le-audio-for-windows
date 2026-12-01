@@ -64,7 +64,7 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Paramet
 
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: "{#TrayParams}"; WorkingDir: "{app}"; \
-  Description: "Start {#AppName} (opens the setup guide)"; Flags: postinstall nowait skipifsilent runasoriginaluser
+  Description: "Start {#AppName}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 { The uninstall clean-up (leaudio.uninstall): quit the tray, offer to give the

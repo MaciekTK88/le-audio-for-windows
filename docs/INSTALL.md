@@ -27,7 +27,8 @@ headphones) in a few seconds, and back again.
      Files" below).
 2. Leave **Start LE Audio for Windows** ticked on the last page. A
    headphones icon appears in the notification area (perhaps under the ^
-   arrow), and the **setup guide** opens.
+   arrow), and the **setup guide** opens (on a first install; later only while a step
+   is missing, and always from the tray menu > **Setup guide...**).
 
 The Start menu has **LE Audio for Windows**. The tray menu has **Start with
 Windows**, **Desktop shortcut** and **Setup guide...**.
