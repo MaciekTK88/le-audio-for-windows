@@ -30,7 +30,7 @@ The user's tray app (`leaudio-tray`, `docs/USAGE.md`) holds the card while it ru
 
 ## The repository is public
 
-The repository is on GitHub (`MaciekTK88/le-audio-for-windows`, public once the user says so). Everything in git is public:
+The repository is on GitHub (`MaciekTK88/le-audio-for-windows`, public since 2026-12-01). Everything in git is public:
 - No personal data in tracked files: no Bluetooth addresses (write placeholders like `AA:AA:AA:AA:AA:01`), keys, SIRKs, serial numbers, user names or home-folder paths. They belong in `state/` and `reports/` (not in git).
 - The history was restarted on 2026-12-01. The old history (with personal data) is only in the local branch `private-history`. Never push it, and never merge a branch that is based on it (`git merge --allow-unrelated-histories` would publish it). Bring such work over commit by commit: `git cherry-pick -n <commit>`, then `git commit -C <commit> --reset-author` (the author becomes the noreply address). A local pre-push hook refuses both.
 - Commits use the GitHub noreply address (set in this repository's git config).
