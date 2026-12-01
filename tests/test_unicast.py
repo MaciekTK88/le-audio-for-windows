@@ -2,7 +2,9 @@ import asyncio
 import time
 
 import lc3
+import pytest
 from bumble import hci
+from bumble.device import Peer
 from bumble.profiles import bap
 from bumble.profiles.ascs import AudioStreamControlService
 from bumble.profiles.pacs import PacRecord, PublishedAudioCapabilitiesService
@@ -447,3 +449,44 @@ def test_realtime_hints_are_undone_when_the_stream_ends():
     if kernel32:
         assert kernel32.GetPriorityClass(kernel32.GetCurrentProcess()) == priority
     unicast.end_realtime_hints()  # nothing to undo: no error
+
+
+async def test_a_half_built_stream_is_cleaned_up(monkeypatch):
+    from leaudio import ascs_client
+
+    devices = Devices(3)
+    devices[0].cis_enabled = True
+    add_virtual_earbud(devices[1], bap.AudioLocation.FRONT_RIGHT)
+    add_virtual_earbud(devices[2], bap.AudioLocation.FRONT_LEFT)
+    await devices.setup_connection()
+    devices[0].pairing_config_factory = earbuds_info.just_works_pairing
+    connections = [c for c in devices[0].connections.values() if c.peer_address != devices[0].random_address]
+    for connection in connections:
+        await asyncio.wait_for(connection.pair(), 10)
+    enable = ascs_client.AseClient.enable
+    enabled = []
+
+    async def enable_once(self, ase_id, metadata):
+        if enabled:  # the second earbud refuses
+            return {"response": "insufficient_resources"}
+        enabled.append(ase_id)
+        return await enable(self, ase_id, metadata)
+
+    monkeypatch.setattr(ascs_client.AseClient, "enable", enable_once)
+    sent = []
+    send = devices[0].send_sync_command
+
+    async def record(command, *args, **kwargs):
+        sent.append(type(command).__name__)
+        return await send(command, *args, **kwargs)
+
+    monkeypatch.setattr(devices[0], "send_sync_command", record)
+    with pytest.raises(RuntimeError, match="Enable"):
+        await asyncio.wait_for(unicast.open_session(devices[0], connections, SETTING, presentation_delay_us=20000,
+                                                    retransmission_number=2, max_transport_latency_ms=8), 30)
+    assert "HCI_LE_Remove_CIG_Command" in sent
+    client = ascs_client.AseClient(Peer(connections[0]))
+    await client.start()
+    for ase_id in client.sink_ase_ids:
+        state = await client.read_state(ase_id)
+        assert state["state"] in ("IDLE", "CODEC_CONFIGURED", "RELEASING"), state

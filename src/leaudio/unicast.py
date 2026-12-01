@@ -291,9 +291,34 @@ async def open_session(
     """Configure and start the sink streams of the (connected, encrypted) devices:
     one per earbud of a set, one or two per headset (plan_streams)."""
     found = [(connection, *await prepare_earbud(connection)) for connection in connections]
+    earbuds: list[Earbud] = []
+    try:
+        return await _start_streams(device, found, earbuds, setting, contexts, presentation_delay_us,
+                                    retransmission_number, max_transport_latency_ms, cig_id, ccids)
+    except BaseException:
+        # A Session never came out of this, so link.streaming() cannot close
+        # it: release the ASEs configured so far, drop the CISes and the CIG.
+        partial = Session(device, earbuds, SessionParameters(setting, 0, 0, 0, contexts, cig_id))
+        problems = await close_session(partial)
+        logger.info("cleaned up a half-built stream (%s)", "; ".join(problems) or "no problems")
+        raise
+
+
+async def _start_streams(
+    device: Device,
+    found: list[tuple[Connection, Peer, AseClient, int, list[int]]],
+    earbuds: list[Earbud],
+    setting: le_audio.Lc3Setting,
+    contexts: int,
+    presentation_delay_us: int | None,
+    retransmission_number: int | None,
+    max_transport_latency_ms: int | None,
+    cig_id: int,
+    ccids: tuple[int, ...],
+) -> Session:
+    """open_session after GATT discovery; adds to `earbuds` as it goes."""
     # Two earbuds that each claim both sides and take one channel: split them.
     split = len(found) == 2 and all(f[3] & (LEFT | RIGHT) == LEFT | RIGHT and 2 not in f[4] for f in found)
-    earbuds: list[Earbud] = []
     for index, (connection, peer, ase, locations, channel_counts) in enumerate(found):
         plans = ([StreamPlan(ase.sink_ase_ids[0], (LEFT, RIGHT)[index], 1)] if split
                  else plan_streams(locations, channel_counts, ase.sink_ase_ids))
