@@ -152,7 +152,10 @@ async def card(
                 continue
             await asyncio.wait_for(device.power_on(), 30)
             unicast.high_resolution_timers()
-            yield transport, device
+            try:
+                yield transport, device
+            finally:
+                unicast.end_high_resolution_timers()
             return
     raise SetupError("The card did not come back after restarting it")
 

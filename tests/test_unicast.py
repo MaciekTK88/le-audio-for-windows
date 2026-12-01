@@ -426,3 +426,24 @@ async def test_headset_with_two_endpoints_gets_one_stream_per_side():
     results = await send_tone(session)
     assert [r["frames"] for r in results] == [10, 10]
     await asyncio.wait_for(unicast.close_session(session), 30)
+
+
+def test_realtime_hints_are_undone_when_the_stream_ends():
+    import gc
+    import sys
+
+    threshold = gc.get_threshold()
+    kernel32 = unicast._kernel32() if sys.platform == "win32" else None
+    priority = kernel32.GetPriorityClass(kernel32.GetCurrentProcess()) if kernel32 else None
+    unicast.realtime_hints()
+    try:
+        assert gc.get_freeze_count() > 0 and gc.get_threshold()[0] == 50_000
+        assert unicast.realtime_hints() == {"gc": "already set"}  # a second call does not stack
+        if kernel32:
+            assert kernel32.GetPriorityClass(kernel32.GetCurrentProcess()) == 0x80  # HIGH
+    finally:
+        unicast.end_realtime_hints()
+    assert gc.get_freeze_count() == 0 and gc.get_threshold() == threshold
+    if kernel32:
+        assert kernel32.GetPriorityClass(kernel32.GetCurrentProcess()) == priority
+    unicast.end_realtime_hints()  # nothing to undo: no error

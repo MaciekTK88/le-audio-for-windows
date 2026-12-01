@@ -34,12 +34,43 @@ CONTEXTS = {"media": 0x0004, "game": 0x0008, "unspecified": 0x0001}
 
 
 def high_resolution_timers() -> None:
-    """Ask Windows for 1 ms timer resolution (default is ~15.6 ms)."""
+    """Ask Windows for 1 ms timer resolution (default is ~15.6 ms) while the
+    card is open; end_high_resolution_timers() gives it back."""
     if sys.platform == "win32":
         try:
             ctypes.windll.winmm.timeBeginPeriod(1)
         except OSError:
             logger.warning("timeBeginPeriod(1) failed")
+
+
+def end_high_resolution_timers() -> None:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.winmm.timeEndPeriod(1)
+        except OSError:
+            logger.warning("timeEndPeriod(1) failed")
+
+
+def _kernel32() -> Any:
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    # HANDLEs are 64-bit: without these declarations ctypes passes a 32-bit
+    # int and the calls fail (seen 2026-11-30).
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetCurrentThread.restype = wintypes.HANDLE
+    kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.SetPriorityClass.restype = wintypes.BOOL
+    kernel32.GetPriorityClass.argtypes = [wintypes.HANDLE]
+    kernel32.GetPriorityClass.restype = wintypes.DWORD
+    kernel32.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+    kernel32.SetThreadPriority.restype = wintypes.BOOL
+    kernel32.GetThreadPriority.argtypes = [wintypes.HANDLE]
+    kernel32.GetThreadPriority.restype = ctypes.c_int
+    return kernel32
+
+
+_before_hints: dict[str, Any] | None = None  # what realtime_hints() changed, for end_realtime_hints()
 
 
 def realtime_hints() -> dict[str, Any]:
@@ -50,25 +81,27 @@ def realtime_hints() -> dict[str, Any]:
     calling (asyncio) thread to HIGHEST, and keeps Python's garbage collector
     from pausing the loop: objects that exist after setup are frozen, and
     collections of new objects run less often. No admin rights needed.
+
+    The tray streams many times in one process, so end_realtime_hints()
+    undoes all of it when the stream ends: otherwise every stream froze the
+    previous one's leftovers for good (frozen objects are never collected)
+    and the app stayed at HIGH priority while idle.
     """
+    global _before_hints
     import gc
 
+    if _before_hints is not None:
+        return {"gc": "already set"}
     done: dict[str, Any] = {}
+    _before_hints = {"gc_threshold": gc.get_threshold()}
+    gc.collect()  # garbage from before is not frozen with the rest
     gc.freeze()
     gc.set_threshold(50_000, 50, 100)
     done["gc"] = "frozen, threshold 50000"
     if sys.platform == "win32":
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        # HANDLEs are 64-bit: without these declarations ctypes passes a 32-bit
-        # int and the calls fail (seen 2026-11-30).
-        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-        kernel32.GetCurrentThread.restype = wintypes.HANDLE
-        kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        kernel32.SetPriorityClass.restype = wintypes.BOOL
-        kernel32.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
-        kernel32.SetThreadPriority.restype = wintypes.BOOL
+        kernel32 = _kernel32()
+        _before_hints["priority_class"] = kernel32.GetPriorityClass(kernel32.GetCurrentProcess())
+        _before_hints["thread_priority"] = kernel32.GetThreadPriority(kernel32.GetCurrentThread())
         high_priority_class, thread_priority_highest = 0x80, 2
         done["process_high"] = bool(
             kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), high_priority_class)
@@ -79,6 +112,23 @@ def realtime_hints() -> dict[str, Any]:
         if not (done["process_high"] and done["thread_highest"]):
             done["error"] = ctypes.get_last_error()
     return done
+
+
+def end_realtime_hints() -> None:
+    """Undo realtime_hints(), from the same thread."""
+    global _before_hints
+    import gc
+
+    before, _before_hints = _before_hints, None
+    if before is None:
+        return
+    gc.unfreeze()
+    gc.set_threshold(*before["gc_threshold"])
+    if sys.platform == "win32" and "priority_class" in before:
+        kernel32 = _kernel32()
+        if before["priority_class"]:
+            kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), before["priority_class"])
+        kernel32.SetThreadPriority(kernel32.GetCurrentThread(), before["thread_priority"])
 
 
 LEFT, RIGHT = 0x1, 0x2  # Audio Location bits: front left, front right

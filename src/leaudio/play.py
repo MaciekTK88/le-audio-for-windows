@@ -135,6 +135,7 @@ async def stream_live(
                 background.add(task)
                 task.add_done_callback(background.discard)
     finally:
+        unicast.end_realtime_hints()  # the tray goes on idling in this process
         if sync is not None:
             sync_task.cancel()
             report["sync"] = sync.snapshot()
