@@ -1,0 +1,93 @@
+# Decisions
+
+Append new ones at the end, with a date and a reason.
+
+## 2026-11-30: No custom kernel driver
+
+A kernel driver needs Microsoft's signature or test mode with Secure Boot off. Test mode breaks games with anti-cheat. Every bug is a blue screen. Instead the card moves to WinUSB and everything runs as a normal program.
+
+## 2026-11-30: Bumble as the Bluetooth software
+
+It supports the AX211 and WinUSB and has LE Audio building blocks. BTstack was rejected (see `FINDINGS.md`).
+
+## 2026-11-30: Control in Python, audio possibly in Rust or C
+
+Pairing, connecting and stream setup happen once, so they can be in Python. If Python cannot send frames every 10 ms evenly enough, the audio path moves to a separate Rust or C program. That program holds the USB card, sends the audio packets itself and relays the rest to Bumble over a local connection (Bumble supports a TCP transport). The Rust-or-C decision comes after the stage 3 measurements.
+
+## 2026-11-30: Stages 1 and 2 first
+
+Both are the same whatever the audio path is written in. Stage 2 gives the earbuds' real minimum latency. Whether the project makes sense for gaming depends on it.
+
+## 2026-11-30: Everything in English
+
+The user asked to switch the project from Polish to English: code, comments, docs and messages to the user.
+
+## 2026-11-30: Our own firmware download instead of `bumble-intel-fw-download`
+
+Bumble's tool fails on names that are WHENCE links (see `FINDINGS.md`). `az100-fetch-firmware` reads WHENCE, pins one linux-firmware commit and records SHA-256 in `firmware/MANIFEST.json`.
+
+## 2026-11-30: Bumble from a local clone at a pinned commit
+
+`scripts/setup.ps1` clones Bumble into `third_party/bumble` at c58b8f6 and installs it with `pip install -e`. The code we read and the code we run are the same, and we can patch Bumble locally if LE Audio needs it.
+
+## 2026-11-30: Restore point before Zadig is optional
+
+Replaces "the user creates a restore point" in the stage 1 plan (`STATUS.md`). C: has only 3.6 GB free, and a restore point grows with every change after it. It is not needed to undo the driver switch: the Intel driver package stays in the driver store (`oem197.inf`), and `ROLLBACK.md` restores it through Device Manager. Zadig does not touch anything else in the system.
+
+## 2026-11-30: Work around Bumble's bootloader bulk-event bug in our code
+
+Firmware loading needs the workaround described in `FINDINGS.md`. It lives in `src/az100/intel_card.py` (in git) instead of a local edit in `third_party/bumble` (not in git), so every session and clone gets it. Later stages should use `intel_card.make_driver` as the `Host.reset` driver factory, so firmware loads after every restart. Drop the workaround if Bumble fixes the bug upstream.
+
+## 2026-11-30: Stage 2 result: go on to stage 3
+
+The AZ100 asks for at least 20 ms presentation delay and, with target latency "low latency", 8–15 ms max transport latency (see `FINDINGS.md`). The floor is about 35–45 ms before PC-side delay, against an estimated 150–250 ms over Bluetooth Classic today. Worth continuing. Stage 3 uses target latency "low latency" and 7.5 ms frames; 32 kHz (RTN 2, 8 ms) vs 48 kHz (RTN 5, 15 ms) is decided by measurement.
+
+## 2026-11-30: Our own LE identity, not the card's public address
+
+We pair and connect as a static random address with our own IRK (`state/identity.json`), with `identity_address_type=RANDOM`. Windows uses the card's public address, so both can stay bonded with the earbuds (up to 4 LE Audio devices) and switching between them does not need re-pairing each time.
+
+## 2026-11-30: Stage 4 captures Windows audio with WASAPI loopback (no driver)
+
+`az100-play` records a Windows output device in loopback with PyAudioWPatch. Recommended device: "Realtek Digital Output" (S/PDIF), unmuted, nothing plugged in. Windows (games) play to it and the earbuds get it, and its volume slider is the earbud volume. No virtual audio driver needs installing (VB-Cable would add one more buffer, about 10 ms). Clock drift between Windows audio and the radio is handled by `capture.FrameReader` (jitter buffer near a target, one-to-three-sample linear stretch per 7.5 ms frame). If loopback turns out to add too much latency or jitter, the fallbacks are VB-Cable or a native WASAPI capture in Rust/C.
+
+## 2026-11-30: Default QoS RTN 2 / max transport latency 8 ms (replaces "earbuds' QoS preference" in unicast.open_session's use)
+
+The earbuds ask for RTN 5 / 15 ms at 48 kHz (transport latency 12.7 ms). RTN 2 / 8 ms gives 5.2 ms with about the same loss (right earbud 1–2 % flushed in every setting, inaudible so far), so the tools default to it (`--rtn 0 --max-transport-latency-ms 0` restores the earbuds' preference). Sound quality is unchanged: 48_5 stays (the user wants nothing below normal AAC; 32 kHz settings are ruled out). The jitter buffer stays at 15 ms (Windows' 10 ms period makes smaller values underrun).
+
+## 2026-11-30: Queue depth 1 by default; stretch a slightly short ring instead of cutting to silence
+
+`--depth` defaults to 1 (was 2) for `az100-tone`, `az100-play` and `az100-latency`: one SDU interval less latency (6.6 ms measured), clean with the realtime hints (run 3 in `FINDINGS.md`). `--depth 2` remains for a busy PC. The one glitch the user heard in that run was a late Windows burst (not depth 1), so `capture.FrameReader` now stretches a ring up to a quarter frame short instead of padding it with zeros and priming again. The jitter buffer target stays at 15 ms.
+
+## 2026-11-30: Pace both CIS together and do not wait for a late completion of one earbud
+
+`az100-play` waits for room on both CIS with `unicast.CigPacer`. Once one CIS's completion is in, the other gets 1.5 ms (`--cis-grace-ms`), then the SDU goes out anyway, at most one SDU over the queue depth. The AX211 reports the completion of an SDU the earbud did not acknowledge ~11 ms late (`FINDINGS.md`); this keeps queue depth 1 (6.6 ms less latency than depth 2) free of the dropouts that caused. Rejected: a deadline from our own timer (it fought the completions' jitter), and depth 2 (it also avoids them, but costs 7.5 ms).
+
+## 2026-11-30: Everyday use through a tray app, with VB-Cable as the "AZ100" sound output
+
+`az100-tray` (windowless, started from the user's Startup folder when "Start with Windows" is ticked) keeps the card loaded, connects the earbuds when they leave the case, streams the "AZ100" playback device and makes it the Windows default output while streaming (back afterwards; optional). The AZ100 device is VB-Cable's "CABLE Input", renamed, captured with WASAPI loopback: no extra latency against any other output, and it replaces the "Realtek Digital Output" stand-in from stage 4. Rejected: renaming Realtek Digital Output (the user wants a dedicated device); our own virtual audio driver (a kernel driver needs Microsoft attestation signing with an EV certificate, or test-signing mode, which needs Secure Boot off and is refused by game anti-cheat systems; months of work for the same behaviour). Revisit a driver only for things VB-Cable cannot do: hiding the device while the earbuds are away, or a shorter engine period.
+
+## 2026-11-30: The Bose through a card mode switch, not through our own A2DP
+
+The user wants the AZ100 (LE Audio) and the AAC-only Bose QC headphones on the one AX211, one at a time, and no second adapter. The tray switches the card's driver: **LE Audio** (WinUSB, our stack, `az100-tray`) or **Windows Bluetooth** (Intel's driver: the Bose with AAC, its microphone, A/V sync, Windows' own Bluetooth toggle, other devices). `card_mode.py`: LE Audio by DiInstallDevice of the libwdi package; Windows by uninstalling the device entry and scanning, so Windows installs its best-ranked (Intel) driver, as `ROLLBACK.md` does by hand. Only USB 8087:0033 and only those two kinds of package are accepted. A one-time UAC prompt registers two scheduled tasks for prompt-free switches. Rejected: A2DP inside our app (no microphone, no lip-sync compensation, ffmpeg AAC, days of work); a second USB adapter (not wanted by the user); native LE Audio (needs Intel Smart Sound, which this i7-14700K desktop does not have). The native Bluetooth toggle cannot show our stack (third-party radio managers are no longer supported); the tray has its own on/off for LE Audio mode.
+
+## 2026-12-01: Usable by other people with other LE Audio headphones
+
+- Earbud buttons go to Windows' current media session through WinRT's media transport controls (the API behind the media flyout), not synthetic media keys: no input injection (anti-cheat friendly) and the real playing/paused state for the earbuds. Media keys remain the fallback without WinRT.
+- Pairing from the tray (scan, pick, pair, find set members by RSI) replaces `az100-earbuds-info` for users; several saved headphones, the first that shows up is used.
+- Stereo headsets: plan the streams from PACS (channel counts, locations) and the number of sink ASEs, as BAP allows, instead of assuming one channel per earbud.
+- Audio modes are about latency versus dropouts (the LC3 bitrate is capped by the headphones), so the third mode is "Most stable", not "Best quality".
+- Not done (yet): a one-click installer (today: Python, a C compiler for LC3, Zadig, optional VB-Cable), Bluetooth adapters other than Intel AX2xx, phone-call controls and the microphone (would need TBS/CCP and a source stream).
+
+## 2026-12-01: The app is called "LE Audio for Windows"
+
+It works with LE Audio headphones in general, not only the AZ100, so the user renamed it. Python package `az100` -> `leaudio`, commands `az100-*` -> `leaudio-*` (`leaudio-tray`, `leaudio-play`, `leaudio-card-mode`, ...), project `le-audio-for-windows`, Startup shortcut "LE Audio for Windows.lnk" (an old "AZ100 LE Audio.lnk" is moved over when the tray starts), scheduled tasks under `\LE Audio for Windows\` (the old `\AZ100\` tasks are removed by the one-time admin setup, which the next card-mode switch asks for). State in `state/` and logs in `reports/` keep their places. Older entries in FINDINGS and DECISIONS keep the old command names as they were run. The repository folder is still `az100-le-audio`.
+
+## 2026-12-01: Publish on GitHub, Apache-2.0, fresh history
+
+The user wants other people to be able to use the app. Decisions:
+- License Apache-2.0, the same as Bumble and liblc3 (it has a patent grant). Dependencies and their licenses are in `THIRD_PARTY_NOTICES.md`; the LGPL parts (pystray, python-libusb1, libusb) stay separate, replaceable files. Intel's firmware, VB-CABLE and Zadig are not distributed: the user downloads them.
+- The old history contained the user's e-mail address and the Bluetooth addresses of their devices, so the public repository starts with one fresh commit. The old history stays in the local branch `private-history`. Addresses in tracked files are placeholders now.
+- The icon shows headphones instead of the Bluetooth logo (a Bluetooth SIG trademark).
+- AX210 and BE200 support is left for later: Bumble supports both, but they are untested, and the code that picks the card would conflict with the unmerged installer branch.
+- The repository starts private, for the user's review; the user makes it public.
+

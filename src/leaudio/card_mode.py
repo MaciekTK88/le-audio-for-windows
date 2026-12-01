@@ -1,0 +1,591 @@
+"""Switch the Bluetooth card between our LE Audio stack and Windows Bluetooth.
+
+    leaudio-card-mode status        which mode the card is in, and the drivers
+    leaudio-card-mode le            WinUSB: leaudio-tray / Bumble own the card (LE Audio)
+    leaudio-card-mode windows       Intel driver: Windows Bluetooth (Bose, mouse, phone, ...)
+    leaudio-card-mode setup         one-time admin setup for switching without prompts
+    leaudio-card-mode remove-setup  undo the setup
+
+A switch installs one of the driver packages Windows already has for the
+card (`pnputil /enum-devices ... /drivers` lists them) on that one device:
+the libwdi WinUSB package Zadig made, or Intel's newest Bluetooth package.
+This is Device Manager's "Let me pick from a list" (SetupAPI
+DiInstallDevice), limited to USB 8087:0033: the code refuses any other
+device and any package that is not one of those two kinds. Nothing is
+written to the card.
+
+Installing a driver needs admin rights. `setup` (one UAC prompt) registers
+two scheduled tasks that run the switch elevated; afterwards leaudio-tray
+switches with one click. Without the tasks, each switch asks for UAC.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import dataclasses
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+from ctypes import wintypes
+from pathlib import Path
+from typing import Any
+
+from leaudio import driver_check, earbuds_info
+from leaudio.paths import CARD_PID, CARD_VID, REPO_ROOT, REPORTS_DIR
+
+logger = logging.getLogger(__name__)
+
+CARD_PREFIX = f"USB\\VID_{CARD_VID:04X}&PID_{CARD_PID:04X}\\"
+MODES = {
+    "le": "LE Audio headphones (this app)",
+    "windows": "Windows Bluetooth (Bose and other devices)",
+}
+TASK_PATH = "\\LE Audio for Windows\\"
+OLD_TASK_PATHS = ("\\AZ100\\",)  # before the rename (2026-12-01); they ran az100.card_mode
+TASK_NAMES = {"le": "Card mode LE Audio", "windows": "Card mode Windows Bluetooth"}
+RESULT_PATH = REPORTS_DIR / "card-mode.json"
+LOG_PATH = REPORTS_DIR / "card-mode.log"
+# Set when switching to LE Audio: link.card() then restarts the card into its
+# bootloader once, so our firmware replaces the one Intel's driver loaded.
+RELOAD_FIRMWARE_FLAG = earbuds_info.STATE_DIR / "reload-firmware"
+
+
+class ModeError(Exception):
+    pass
+
+
+def current_mode(state: driver_check.CardDriverState | None = None) -> str | None:
+    """"le" (WinUSB), "windows" (Intel/BTHUSB) or None (absent or other driver)."""
+    if state is None:
+        try:
+            service = card_service()
+        except (OSError, ModeError):
+            state = driver_check.read_state()  # slower: PowerShell
+        else:
+            return {"winusb": "le", "bthusb": "windows"}.get((service or "").lower())
+    return {driver_check.WINUSB: "le", driver_check.WINDOWS_BT: "windows"}.get(state.kind)
+
+
+# --- SetupAPI ---------------------------------------------------------------
+
+LINE_LEN = 256
+MAX_PATH = 260
+SPDIT_COMPATDRIVER = 2
+SPDRP_SERVICE = 0x4
+DIGCF_PRESENT = 0x2
+DIGCF_ALLCLASSES = 0x4
+ERROR_NO_MORE_ITEMS = 259
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD), ("Data4", wintypes.BYTE * 8)]
+
+
+class SP_DEVINFO_DATA(ctypes.Structure):  # noqa: N801 - Windows name
+    _fields_ = [("cbSize", wintypes.DWORD), ("ClassGuid", GUID),
+                ("DevInst", wintypes.DWORD), ("Reserved", ctypes.c_size_t)]
+
+
+class SP_DRVINFO_DATA_W(ctypes.Structure):  # noqa: N801 - Windows name (V2)
+    _fields_ = [("cbSize", wintypes.DWORD), ("DriverType", wintypes.DWORD),
+                ("Reserved", ctypes.c_size_t),
+                ("Description", wintypes.WCHAR * LINE_LEN),
+                ("MfgName", wintypes.WCHAR * LINE_LEN),
+                ("ProviderName", wintypes.WCHAR * LINE_LEN),
+                ("DriverDate", wintypes.FILETIME), ("DriverVersion", ctypes.c_ulonglong)]
+
+
+class SP_DRVINFO_DETAIL_DATA_W(ctypes.Structure):  # noqa: N801 - Windows name
+    _fields_ = [("cbSize", wintypes.DWORD), ("InfDate", wintypes.FILETIME),
+                ("CompatIDsOffset", wintypes.DWORD), ("CompatIDsLength", wintypes.DWORD),
+                ("Reserved", ctypes.c_size_t),
+                ("SectionName", wintypes.WCHAR * LINE_LEN),
+                ("InfFileName", wintypes.WCHAR * MAX_PATH),
+                ("DrvDescription", wintypes.WCHAR * LINE_LEN),
+                ("HardwareID", wintypes.WCHAR * 1)]
+
+
+def _setupapi() -> Any:
+    api = ctypes.WinDLL("setupapi", use_last_error=True)
+    api.SetupDiGetClassDevsW.restype = ctypes.c_void_p
+    api.SetupDiGetClassDevsW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, wintypes.HWND, wintypes.DWORD]
+    api.SetupDiEnumDeviceInfo.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(SP_DEVINFO_DATA)]
+    api.SetupDiGetDeviceInstanceIdW.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(SP_DEVINFO_DATA), wintypes.LPWSTR, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD)]
+    api.SetupDiBuildDriverInfoList.argtypes = [ctypes.c_void_p, ctypes.POINTER(SP_DEVINFO_DATA), wintypes.DWORD]
+    api.SetupDiEnumDriverInfoW.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(SP_DEVINFO_DATA), wintypes.DWORD, wintypes.DWORD,
+        ctypes.POINTER(SP_DRVINFO_DATA_W)]
+    api.SetupDiGetDriverInfoDetailW.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(SP_DEVINFO_DATA), ctypes.POINTER(SP_DRVINFO_DATA_W),
+        ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    api.SetupDiDestroyDriverInfoList.argtypes = [ctypes.c_void_p, ctypes.POINTER(SP_DEVINFO_DATA), wintypes.DWORD]
+    api.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
+    api.SetupDiGetDeviceRegistryPropertyW.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(SP_DEVINFO_DATA), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    return api
+
+
+def _present_cards(api: Any, handle: Any) -> list[tuple[str, SP_DEVINFO_DATA]]:
+    """(instance id, devinfo) of every present USB 8087:0033 device in `handle`."""
+    matches = []
+    index = 0
+    while True:
+        data = SP_DEVINFO_DATA()
+        data.cbSize = ctypes.sizeof(SP_DEVINFO_DATA)
+        if not api.SetupDiEnumDeviceInfo(handle, index, ctypes.byref(data)):
+            return matches
+        index += 1
+        buffer = ctypes.create_unicode_buffer(512)
+        if api.SetupDiGetDeviceInstanceIdW(handle, ctypes.byref(data), buffer, 512, None):
+            if buffer.value.upper().startswith(CARD_PREFIX):
+                matches.append((buffer.value, data))
+
+
+def card_service() -> str | None:
+    """The driver service of the present card ("WinUSB", "BTHUSB", ...), or
+    None if it is not present. SetupAPI, no admin, no process: cheap enough
+    for the tray to poll."""
+    api = _setupapi()
+    handle = api.SetupDiGetClassDevsW(None, "USB", None, DIGCF_PRESENT | DIGCF_ALLCLASSES)
+    if handle in (None, INVALID_HANDLE_VALUE):
+        raise ModeError(f"SetupDiGetClassDevs failed ({ctypes.get_last_error()})")
+    try:
+        cards = _present_cards(api, handle)
+        if not cards:
+            return None
+        buffer = ctypes.create_unicode_buffer(256)
+        if not api.SetupDiGetDeviceRegistryPropertyW(handle, ctypes.byref(cards[0][1]), SPDRP_SERVICE, None,
+                                                     buffer, ctypes.sizeof(buffer), None):
+            return ""  # present, no driver service (e.g. being removed)
+        return buffer.value
+    finally:
+        api.SetupDiDestroyDeviceInfoList(handle)
+
+
+@dataclasses.dataclass
+class DriverOption:
+    inf_path: str
+    provider: str
+    description: str
+    version: str
+    inf_class: str | None
+    winusb: bool
+    index: int  # position in the device's compatible driver list
+
+    @property
+    def inf_name(self) -> str:
+        return Path(self.inf_path).name.lower()
+
+
+def _version_text(value: int) -> str:
+    return ".".join(str((value >> shift) & 0xFFFF) for shift in (48, 32, 16, 0))
+
+
+def read_inf_version_section(path: str) -> tuple[str | None, bool]:
+    """(Class= from [Version], whether the INF installs the WinUSB service)."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return None, False
+    text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("latin-1")
+    inf_class = None
+    section = ""
+    for line in text.splitlines():
+        line = line.split(";", 1)[0].strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+        elif section == "version" and line.lower().startswith("class") and "=" in line:
+            key, value = (part.strip() for part in line.split("=", 1))
+            if key.lower() == "class":
+                inf_class = value.strip('"')
+    return inf_class, "winusb" in text.lower()
+
+
+class _CardDevice:
+    """The one present 8087:0033 device and its compatible driver list."""
+
+    def __init__(self) -> None:
+        self.api = _setupapi()
+        self.handle = self.api.SetupDiGetClassDevsW(None, "USB", None, DIGCF_PRESENT | DIGCF_ALLCLASSES)
+        if self.handle in (None, INVALID_HANDLE_VALUE):
+            raise ModeError(f"SetupDiGetClassDevs failed ({ctypes.get_last_error()})")
+        self.data = SP_DEVINFO_DATA()
+        self.instance_id = ""
+        self.options: list[DriverOption] = []
+        self._drivers: list[SP_DRVINFO_DATA_W] = []
+        matches = _present_cards(self.api, self.handle)
+        if len(matches) != 1:
+            self.close()
+            raise ModeError(f"expected exactly one present {CARD_PREFIX[:-1]} device, found {len(matches)}")
+        self.instance_id, self.data = matches[0]
+        self._read_drivers()
+
+    def _read_drivers(self) -> None:
+        api = self.api
+        if not api.SetupDiBuildDriverInfoList(self.handle, ctypes.byref(self.data), SPDIT_COMPATDRIVER):
+            raise ModeError(f"SetupDiBuildDriverInfoList failed ({ctypes.get_last_error()})")
+        index = 0
+        while True:
+            info = SP_DRVINFO_DATA_W()
+            info.cbSize = ctypes.sizeof(SP_DRVINFO_DATA_W)
+            if not api.SetupDiEnumDriverInfoW(self.handle, ctypes.byref(self.data), SPDIT_COMPATDRIVER,
+                                              index, ctypes.byref(info)):
+                break
+            detail_buffer = ctypes.create_string_buffer(16384)
+            detail = ctypes.cast(detail_buffer, ctypes.POINTER(SP_DRVINFO_DETAIL_DATA_W))
+            detail.contents.cbSize = ctypes.sizeof(SP_DRVINFO_DETAIL_DATA_W)
+            required = wintypes.DWORD()
+            api.SetupDiGetDriverInfoDetailW(self.handle, ctypes.byref(self.data), ctypes.byref(info),
+                                            detail_buffer, len(detail_buffer), ctypes.byref(required))
+            inf_path = detail.contents.InfFileName
+            inf_class, winusb = read_inf_version_section(inf_path)
+            self._drivers.append(info)
+            self.options.append(DriverOption(
+                inf_path=inf_path, provider=info.ProviderName, description=info.Description,
+                version=_version_text(info.DriverVersion), inf_class=inf_class, winusb=winusb,
+                index=index,
+            ))
+            index += 1
+
+    def install(self, option: DriverOption) -> bool:
+        """Install `option` on the card (admin). Returns whether Windows wants a reboot."""
+        newdev = ctypes.WinDLL("newdev", use_last_error=True)
+        newdev.DiInstallDevice.argtypes = [
+            wintypes.HWND, ctypes.c_void_p, ctypes.POINTER(SP_DEVINFO_DATA),
+            ctypes.POINTER(SP_DRVINFO_DATA_W), wintypes.DWORD, ctypes.POINTER(wintypes.BOOL)]
+        newdev.DiInstallDevice.restype = wintypes.BOOL
+        need_reboot = wintypes.BOOL(False)
+        info = self._drivers[option.index]
+        if not newdev.DiInstallDevice(None, self.handle, ctypes.byref(self.data), ctypes.byref(info), 0,
+                                      ctypes.byref(need_reboot)):
+            raise ModeError(f"DiInstallDevice failed (Windows error {ctypes.get_last_error()})")
+        return bool(need_reboot.value)
+
+    def uninstall(self) -> bool:
+        """Device Manager's "Uninstall device" without deleting any driver
+        package (admin). Returns whether Windows wants a reboot."""
+        newdev = ctypes.WinDLL("newdev", use_last_error=True)
+        newdev.DiUninstallDevice.argtypes = [
+            wintypes.HWND, ctypes.c_void_p, ctypes.POINTER(SP_DEVINFO_DATA), wintypes.DWORD,
+            ctypes.POINTER(wintypes.BOOL)]
+        newdev.DiUninstallDevice.restype = wintypes.BOOL
+        need_reboot = wintypes.BOOL(False)
+        if not newdev.DiUninstallDevice(None, self.handle, ctypes.byref(self.data), 0, ctypes.byref(need_reboot)):
+            raise ModeError(f"DiUninstallDevice failed (Windows error {ctypes.get_last_error()})")
+        return bool(need_reboot.value)
+
+    def restart(self) -> tuple[bool, str]:
+        """Start the device with its new driver (admin). Returns (done, details).
+
+        DiInstallDevice alone left Windows asking for a reboot on 2026-11-30:
+        the Bluetooth stack did not start on the card. First `pnputil
+        /restart-device`; if that is refused, remove the device and scan for
+        hardware changes (Device Manager's way), noting who vetoed the removal.
+        """
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        restart = subprocess.run(["pnputil", "/restart-device", self.instance_id],
+                                 capture_output=True, text=True, timeout=60, creationflags=flags)
+        details = f"restart-device exit {restart.returncode}: {(restart.stdout + restart.stderr).strip()}"
+        logger.info(details)
+        if restart.returncode == 0:
+            return True, details
+        cfgmgr = ctypes.WinDLL("cfgmgr32", use_last_error=True)
+        cfgmgr.CM_Query_And_Remove_SubTreeW.argtypes = [
+            wintypes.DWORD, ctypes.POINTER(ctypes.c_int), wintypes.LPWSTR, wintypes.ULONG, wintypes.ULONG]
+        veto_type = ctypes.c_int(0)
+        veto_name = ctypes.create_unicode_buffer(MAX_PATH)
+        status = cfgmgr.CM_Query_And_Remove_SubTreeW(self.data.DevInst, ctypes.byref(veto_type), veto_name,
+                                                     MAX_PATH, 0x1 | 0x2)  # no UI, no restart
+        removed = f"remove: CONFIGRET {status:#x}, veto type {veto_type.value}, vetoed by {veto_name.value!r}"
+        logger.info(removed)
+        scan = subprocess.run(["pnputil", "/scan-devices"], capture_output=True, text=True, timeout=60,
+                              creationflags=flags)
+        logger.info("scan-devices exit %s", scan.returncode)
+        return status == 0, f"{details}; {removed}"
+
+    def close(self) -> None:
+        if self.handle not in (None, INVALID_HANDLE_VALUE):
+            self.api.SetupDiDestroyDriverInfoList(self.handle, ctypes.byref(self.data), SPDIT_COMPATDRIVER)
+            self.api.SetupDiDestroyDeviceInfoList(self.handle)
+            self.handle = None
+
+
+def pick_option(mode: str, options: list[DriverOption]) -> DriverOption:
+    """The package for `mode`, or ModeError. Only two kinds are ever accepted."""
+    if mode == "le":
+        found = [o for o in options if o.provider.lower() == "libwdi" and o.winusb
+                 and (o.inf_class or "").lower() == "usbdevice"]
+        if not found:
+            raise ModeError("no WinUSB (libwdi) package for the card; run Zadig once (docs/STAGE1_GUIDE.md)")
+    elif mode == "windows":
+        found = [o for o in options if o.provider.lower().startswith("intel")
+                 and (o.inf_class or "").lower() == "bluetooth"]
+        if not found:
+            raise ModeError("no Intel Bluetooth package for the card in the driver store")
+    else:
+        raise ModeError(f"unknown mode {mode!r}")
+    return max(found, key=lambda o: tuple(int(p) for p in o.version.split(".")))
+
+
+def describe_options() -> dict[str, Any]:
+    card = _CardDevice()
+    try:
+        return {"instance_id": card.instance_id,
+                "options": [dataclasses.asdict(o) for o in card.options]}
+    finally:
+        card.close()
+
+
+def scan_for_hardware() -> None:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    scan = subprocess.run(["pnputil", "/scan-devices"], capture_output=True, text=True, timeout=60,
+                          creationflags=flags)
+    logger.info("scan-devices exit %s", scan.returncode)
+
+
+def _windows_fresh() -> dict[str, Any] | None:
+    """Windows mode the way docs/ROLLBACK.md does it by hand: uninstall the
+    card's device entry (all driver packages stay) and scan for hardware.
+    Windows then installs its best-ranked driver for the card, Intel's
+    (rank 00FF0000 against libwdi's 00FF0001), like for any USB adapter
+    plugged in. On 2026-11-30 a direct WinUSB -> Intel DiInstallDevice left
+    Windows wanting a reboot instead. Returns None if Windows picked
+    something else, so the caller installs Intel's package directly."""
+    card = _CardDevice()
+    try:
+        option = pick_option("windows", card.options)
+        logger.info("uninstalling the device entry of %s (driver packages stay)", card.instance_id)
+        reboot = card.uninstall()
+    finally:
+        card.close()
+    scan_for_hardware()
+    for _ in range(30):
+        time.sleep(1.0)
+        if current_mode() == "windows":
+            return {"mode": "windows", "driver": f"{option.provider} {option.version} (best ranked)",
+                    "reboot_needed": reboot, "details": "uninstalled the device entry and scanned"}
+        if current_mode() == "le":
+            break
+    logger.warning("after the scan the card is not on the Intel driver")
+    return None
+
+
+def install_mode(mode: str) -> dict[str, Any]:
+    """Elevated: install the package for `mode` on the card."""
+    if not is_admin():
+        raise ModeError("installing a driver needs admin rights")
+    if mode == "windows":
+        result = _windows_fresh()
+        if result is not None:
+            return result
+    card = _CardDevice()
+    try:
+        option = pick_option(mode, card.options)
+        logger.info("installing %s %s (%s) on %s", option.provider, option.version,
+                    option.inf_name, card.instance_id)
+        reboot = card.install(option)
+        if reboot:
+            restarted, details = card.restart()
+            reboot = not restarted
+        else:
+            details = "started by DiInstallDevice"
+    finally:
+        card.close()
+    if mode == "le":
+        RELOAD_FIRMWARE_FLAG.parent.mkdir(parents=True, exist_ok=True)
+        RELOAD_FIRMWARE_FLAG.write_text("switched from Windows Bluetooth\n", encoding="utf-8")
+    return {"mode": mode, "driver": f"{option.provider} {option.version} ({option.inf_name})",
+            "reboot_needed": reboot, "details": details}
+
+
+# --- Elevation ----------------------------------------------------------------
+
+def is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except OSError:
+        return False
+
+
+def pythonw() -> str:
+    path = Path(sys.executable).with_name("pythonw.exe")
+    return str(path if path.is_file() else Path(sys.executable))
+
+
+def run_elevated(arguments: list[str]) -> None:
+    """Start `python -m leaudio.card_mode <arguments>` elevated (UAC prompt)."""
+    params = subprocess.list2cmdline(["-m", "leaudio.card_mode", *arguments])
+    result = ctypes.windll.shell32.ShellExecuteW(None, "runas", pythonw(), params, str(REPO_ROOT), 0)
+    if result <= 32:
+        raise ModeError("the admin prompt was declined" if result == 5 else f"could not start elevated ({result})")
+
+
+def _powershell(script: str, **env: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        env=dict(os.environ, **env), capture_output=True, text=True, timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def tasks_installed() -> bool:
+    result = _powershell(
+        "@(Get-ScheduledTask -TaskPath $env:AZ_PATH -ErrorAction SilentlyContinue).Count",
+        AZ_PATH=TASK_PATH)
+    try:
+        return int(result.stdout.strip() or 0) >= len(TASK_NAMES)
+    except ValueError:
+        return False
+
+
+def install_tasks() -> None:
+    """Elevated: two on-demand tasks that run the switch with highest privileges."""
+    script = (
+        "$p = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" "
+        "-LogonType Interactive -RunLevel Highest; "
+        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+        "-ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew; "
+        "foreach ($m in 'le','windows') { "
+        "  $name = if ($m -eq 'le') { $env:AZ_LE } else { $env:AZ_WIN }; "
+        "  $a = New-ScheduledTaskAction -Execute $env:AZ_PY -Argument \"-m leaudio.card_mode switch $m\" "
+        "-WorkingDirectory $env:AZ_DIR; "
+        "  Register-ScheduledTask -TaskPath $env:AZ_PATH -TaskName $name -Action $a -Principal $p "
+        "-Settings $s -Description 'LE Audio for Windows: switch the Bluetooth card driver (USB 8087:0033 only)' "
+        "-Force | Out-Null }"
+    )
+    result = _powershell(script, AZ_PY=pythonw(), AZ_DIR=str(REPO_ROOT), AZ_PATH=TASK_PATH,
+                         AZ_LE=TASK_NAMES["le"], AZ_WIN=TASK_NAMES["windows"])
+    if result.returncode != 0:
+        raise ModeError(f"could not register the tasks: {result.stderr.strip()[:300]}")
+    _remove_task_folders(OLD_TASK_PATHS)  # the old ones would run a module that no longer exists
+
+
+def remove_tasks() -> None:
+    _remove_task_folders((TASK_PATH, *OLD_TASK_PATHS))
+
+
+def _remove_task_folders(paths: tuple[str, ...]) -> None:
+    script = ("foreach ($path in $env:AZ_PATHS.Split('|')) { "
+              "Get-ScheduledTask -TaskPath $path -ErrorAction SilentlyContinue | "
+              "Unregister-ScheduledTask -Confirm:$false }")
+    _powershell(script, AZ_PATHS="|".join(paths))
+
+
+def run_task(mode: str) -> None:
+    result = _powershell("Start-ScheduledTask -TaskPath $env:AZ_PATH -TaskName $env:AZ_NAME",
+                         AZ_PATH=TASK_PATH, AZ_NAME=TASK_NAMES[mode])
+    if result.returncode != 0:
+        raise ModeError(f"could not start the switch task: {result.stderr.strip()[:300]}")
+
+
+# --- Requests from the user side ---------------------------------------------------
+
+def _write_result(result: dict[str, Any]) -> None:
+    RESULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    result["time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    RESULT_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+
+def _read_result(since: float) -> dict[str, Any] | None:
+    try:
+        if RESULT_PATH.stat().st_mtime < since:
+            return None
+        return json.loads(RESULT_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def request(mode: str, timeout: float = 45.0) -> str:
+    """Switch the card to `mode` (from a normal, unelevated process).
+
+    Uses the scheduled task if `setup` was done, else one UAC prompt (which
+    also does the setup, so the next switch needs none). Waits until Windows
+    reports the new driver. Returns a message; raises ModeError.
+    """
+    if mode not in MODES:
+        raise ModeError(f"unknown mode {mode!r}")
+    if current_mode() == mode:
+        return f"Already in {MODES[mode]} mode"
+    started = time.time()
+    if is_admin():
+        _switch_here(mode)
+    elif tasks_installed():
+        run_task(mode)
+    else:
+        run_elevated(["setup-and-switch", mode])
+    while time.time() - started < timeout:
+        time.sleep(1.0)
+        result = _read_result(started)
+        if result is not None and result.get("error"):
+            raise ModeError(result["error"])
+        if current_mode() == mode:
+            note = " Restart Windows to finish." if result and result.get("reboot_needed") else ""
+            return f"Switched to {MODES[mode]}.{note}"
+    raise ModeError(f"the card did not switch to {MODES[mode]} within {timeout:.0f} s "
+                    f"(log: {LOG_PATH})")
+
+
+def _switch_here(mode: str) -> None:
+    try:
+        _write_result(install_mode(mode))
+    except Exception as error:  # noqa: BLE001 - reported back through the result file
+        logger.exception("switch to %s failed", mode)
+        _write_result({"mode": mode, "error": str(error)})
+
+
+def _setup_logging() -> None:
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(filename=LOG_PATH, level=logging.INFO, encoding="utf-8",
+                        format="%(asctime)s %(levelname)s %(message)s")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Switch the Bluetooth card between LE Audio and Windows Bluetooth.")
+    parser.add_argument("command", choices=["status", "le", "windows", "setup", "remove-setup",
+                                            "switch", "setup-and-switch"])
+    parser.add_argument("mode", nargs="?", choices=sorted(MODES))
+    args = parser.parse_args(argv)
+    _setup_logging()
+    if args.command in ("switch", "setup-and-switch"):  # the elevated side
+        if args.mode is None:
+            parser.error("switch needs a mode")
+        if args.command == "setup-and-switch":
+            try:
+                install_tasks()
+            except Exception:  # noqa: BLE001 - the switch itself still matters more
+                logger.exception("setup failed")
+        _switch_here(args.mode)
+        return
+    if args.command == "status":
+        mode = current_mode()
+        print(f"Mode: {MODES.get(mode or '', 'unknown (' + driver_check.read_state().kind + ')')}")
+        print(f"One-click switching set up: {tasks_installed()}")
+        for option in describe_options()["options"]:
+            print(f"  {option['provider']:<18} {option['version']:<14} class={option['inf_class']} "
+                  f"winusb={option['winusb']}  {option['inf_path']}")
+        return
+    if args.command in ("setup", "remove-setup"):
+        if not is_admin():
+            run_elevated([args.command])
+            print("Asked Windows for admin rights; accept the prompt.")
+            return
+        install_tasks() if args.command == "setup" else remove_tasks()
+        return
+    try:
+        print(request(args.command))
+    except ModeError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

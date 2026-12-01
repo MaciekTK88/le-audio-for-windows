@@ -1,0 +1,225 @@
+"""Shared setup for the streaming tools: card, bonded earbuds, unicast session.
+
+    async with earbuds_session(options) as session:
+        ...  # both Sink ASEs are Streaming, session.earbuds[i].cis_link ready
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import json
+import logging
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import usb1
+from bumble import hci
+from bumble.device import Connection, Device
+from bumble.transport import open_transport
+from bumble.transport.common import TransportInitError
+
+from leaudio import card_mode, driver_check, earbuds_info, le_audio, unicast
+from leaudio.intel_card import make_driver, reboot_to_bootloader
+from leaudio.paths import CARD_TRANSPORT, use_project_firmware_dir
+
+logger = logging.getLogger(__name__)
+
+SETTINGS = {s.name: s for s in le_audio.BAP_LC3_SETTINGS}
+
+
+class SetupError(Exception):
+    pass
+
+
+@dataclasses.dataclass
+class LinkOptions:
+    setting: le_audio.Lc3Setting = SETTINGS["48_5"]
+    transport: str = CARD_TRANSPORT
+    state_dir: Path = earbuds_info.STATE_DIR
+    context: str = "media"
+    presentation_delay_us: int | None = None
+    retransmission_number: int | None = None
+    max_transport_latency_ms: int | None = None
+    ccids: tuple[int, ...] = ()  # content control services for the stream (controls.CCID)
+
+
+def parse_member(text: str) -> hci.Address:
+    if text.endswith("/P"):
+        return hci.Address(text[:-2], hci.Address.PUBLIC_DEVICE_ADDRESS)
+    return hci.Address(text.split("/")[0], hci.Address.RANDOM_DEVICE_ADDRESS)
+
+
+def load_members(state_dir: Path) -> list[str]:
+    path = state_dir / "earbuds.json"
+    if not path.is_file():
+        raise SetupError(f"{path} not found. Pair the earbuds first: leaudio-earbuds-info")
+    members = json.loads(path.read_text(encoding="utf-8")).get("members", [])
+    if not members:
+        raise SetupError(f"No earbuds in {path}. Pair them first: leaudio-earbuds-info")
+    return members
+
+
+async def connect_bonded(device: Device, members: list[str]) -> list[Connection]:
+    connections: list[Connection] = []
+    for member in members:
+        address = parse_member(member)
+        if device.keystore is None or await device.keystore.get(str(address)) is None:
+            raise SetupError(f"No bond for {member}. Pair first: leaudio-earbuds-info --forget")
+        print(f"Connecting to {member}...")
+        try:
+            connection = await connect_member(device, member)
+        except SetupError:
+            raise
+        except Exception as error:
+            raise SetupError(
+                f"Could not connect to {member} ({error!r}). Are both earbuds out of "
+                "the case and not connected to another device?"
+            ) from error
+        connections.append(connection)
+    return connections
+
+
+def describe_session(session: unicast.Session) -> None:
+    for entry in session.describe()["earbuds"]:
+        cis = entry.get("cis", {})
+        print(
+            f"  {entry['side']:<5} CIS {entry['cis_id']}: transport latency "
+            f"{cis.get('transport_latency_c_to_p_us')} us, ISO interval "
+            f"{cis.get('iso_interval_ms')} ms, NSE {cis.get('nse')}, "
+            f"FT {cis.get('ft_c_to_p')}, BN {cis.get('bn_c_to_p')}, PDU {cis.get('max_pdu_c_to_p')} B"
+        )
+    p = session.parameters
+    print(
+        f"  presentation delay {p.presentation_delay_us} us, RTN {p.retransmission_number}, "
+        f"max transport latency {p.max_transport_latency_ms} ms"
+    )
+
+
+@contextlib.asynccontextmanager
+async def card(
+    options: LinkOptions, services: list[Any] | None = None
+) -> AsyncIterator[tuple[Any, Device]]:
+    """The card on WinUSB, firmware loaded, our LE identity powered on.
+    `services` (GATT services, e.g. controls.gatt_services) are served to the
+    headphones."""
+    use_project_firmware_dir()
+    state = driver_check.read_state()
+    if state.kind not in (driver_check.WINUSB, driver_check.UNKNOWN):
+        raise SetupError(driver_check.describe(state))
+    for attempt in range(3):
+        transport = await _open_card_transport(options, retry=attempt > 0)
+        async with transport:
+            identity = earbuds_info.load_identity(options.state_dir)
+            device = earbuds_info.make_device(transport, identity, options.state_dir)
+            for service in services or []:
+                device.add_service(service)
+            print("Loading firmware / resetting the card...")
+            await asyncio.wait_for(
+                device.host.reset(driver_factory=lambda h: make_driver(h, transport.source)), 120
+            )
+            if card_mode.RELOAD_FIRMWARE_FLAG.exists() and attempt == 0:
+                # Back from Windows Bluetooth mode: the card still runs the
+                # firmware Intel's driver loaded. Restart it into the
+                # bootloader so ours (the one everything was measured with) loads.
+                print("Restarting the card to load our firmware (after Windows Bluetooth mode)...")
+                await reboot_to_bootloader(device.host)
+                card_mode.RELOAD_FIRMWARE_FLAG.unlink(missing_ok=True)
+                continue
+            await asyncio.wait_for(device.power_on(), 30)
+            unicast.high_resolution_timers()
+            yield transport, device
+            return
+    raise SetupError("The card did not come back after restarting it")
+
+
+async def _open_card_transport(options: LinkOptions, retry: bool) -> Any:
+    """Open the card; after a restart give it a few seconds to come back."""
+    for _ in range(10 if retry else 1):
+        if retry:
+            await asyncio.sleep(1.0)
+        try:
+            return await open_transport(options.transport)
+        except (TransportInitError, usb1.USBError, ValueError) as error:
+            last = error
+    raise SetupError(
+        f"Could not open {options.transport}: {last!r}. If the LE Audio for Windows tray app "
+        "(leaudio-tray) is running, it holds the card: quit it from the tray first."
+    ) from last
+
+
+async def connect_member(device: Device, member: str, timeout: float = 20) -> Connection:
+    """Connect and encrypt one bonded earbud (raises if it does not show up)."""
+    address = parse_member(member)
+    if device.keystore is None or await device.keystore.get(str(address)) is None:
+        raise SetupError(f"No bond for {member}. Pair first: leaudio-earbuds-info --forget")
+    connection = await device.connect(address, timeout=timeout)
+    try:
+        await asyncio.wait_for(connection.encrypt(), 20)
+    except BaseException:
+        await disconnect_quietly(connection)
+        raise
+    return connection
+
+
+async def disconnect_quietly(connection: Connection) -> None:
+    try:
+        await asyncio.wait_for(connection.disconnect(), 5)
+    except Exception:  # noqa: BLE001 - already gone or the card is going away
+        pass
+
+
+@contextlib.asynccontextmanager
+async def streaming(
+    device: Device,
+    connections: list[Connection],
+    options: LinkOptions,
+    report: dict[str, Any] | None = None,
+    transport: Any = None,
+) -> AsyncIterator[unicast.Session]:
+    """Both (or one) Sink ASEs Streaming on the connected earbuds."""
+    setting = options.setting
+    session = None
+    try:
+        print(
+            f"Setting up streams ({setting.name}: {setting.sampling_frequency_hz} Hz, "
+            f"{setting.frame_duration_us / 1000} ms, {setting.octets_per_codec_frame} B)..."
+        )
+        session = await unicast.open_session(
+            device,
+            connections,
+            setting,
+            contexts=unicast.CONTEXTS[options.context],
+            presentation_delay_us=options.presentation_delay_us,
+            retransmission_number=options.retransmission_number,
+            max_transport_latency_ms=options.max_transport_latency_ms,
+            ccids=options.ccids,
+        )
+        session.transport = transport
+        if report is not None:
+            report["session"] = session.describe()
+        describe_session(session)
+        yield session
+    finally:
+        if session is not None:
+            problems = await unicast.close_session(session)
+            if problems and report is not None:
+                report["close_problems"] = problems
+
+
+@contextlib.asynccontextmanager
+async def earbuds_session(
+    options: LinkOptions, report: dict[str, Any] | None = None
+) -> AsyncIterator[unicast.Session]:
+    """Card up, both bonded earbuds connected, both Sink ASEs Streaming."""
+    members = load_members(options.state_dir)
+    async with card(options) as (transport, device):
+        connections = await connect_bonded(device, members)
+        try:
+            async with streaming(device, connections, options, report, transport) as session:
+                yield session
+        finally:
+            for connection in connections:
+                await disconnect_quietly(connection)

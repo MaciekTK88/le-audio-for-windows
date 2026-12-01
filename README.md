@@ -1,0 +1,105 @@
+# LE Audio for Windows
+
+Play Windows audio on **Bluetooth LE Audio** headphones and earbuds (LC3
+codec) with **low latency**, on PCs where Windows does not offer LE Audio.
+
+Windows 11 only offers LE Audio when the PC's audio driver supports it (for
+Intel that means Intel Smart Sound, found in some laptops). Desktop PCs with
+an Intel Bluetooth card usually don't get it, so LE Audio earbuds fall back to
+Bluetooth Classic (A2DP), with far more latency. This app takes over the
+Bluetooth card and runs LE Audio itself, in user space, with Google's
+[Bumble](https://github.com/google/bumble) Bluetooth stack.
+
+> **Status: experimental.** Developed and tested on one PC (Intel AX211,
+> Windows 11) with one pair of earbuds (Technics EAH-AZ100). It works there
+> every day, but expect rough edges on other hardware. Reports are welcome.
+
+## What it does
+
+- **Low latency:** about 9 ms more than wired headphones on the same PC
+  (measured with the same microphone for both; about 70 ms in total by our
+  best estimate). Bluetooth Classic is typically far above that.
+- **Tray app** that runs in the background. It connects your headphones when
+  they come out of the case, plays everything Windows plays, and lets go when
+  they go back. It can start with Windows.
+- **Windows output switching:** switches the Windows default output to the
+  headphones and back automatically.
+- **Earbud buttons** control Windows media (play/pause, next, previous) via
+  the standard Media Control Profile.
+- **Pairing** new LE Audio headphones from the tray. Earbud pairs (CSIS sets)
+  and stereo headsets are supported; several headphones can be saved.
+- **Audio modes:** *Low latency* (default), *Balanced*, *Most stable*.
+- **Card modes:** hand the card back to Windows' own Bluetooth (for
+  Bluetooth Classic headphones, mice and so on) in a few seconds and take it
+  back, without a reboot.
+- **Light:** about 0.4 % of the CPU and 85 MB of memory on the test PC.
+
+## Requirements
+
+- Windows 11, 64-bit (tested on Windows 11 Home).
+- An **Intel AX211** Bluetooth card (USB ID `8087:0033`). The AX210 and BE200
+  use the same firmware loader in Bumble and may work after small changes,
+  but they are not supported yet.
+- LE Audio headphones or earbuds (tested: Technics EAH-AZ100).
+- While the app holds the card, **Windows' own Bluetooth is off**: Bluetooth
+  mice, keyboards and controllers on the same card stop working until you
+  switch the card mode back.
+
+## Install (from source)
+
+A one-click installer is in progress. Until it is released:
+
+1. Install [Python 3.11+](https://www.python.org/) (tested with 3.13),
+   [Git](https://git-scm.com/) and MinGW-w64 `gcc` (it builds liblc3).
+2. Get the code and set it up (no admin rights; does not touch the card):
+   ```powershell
+   git clone https://github.com/MaciekTK88/le-audio-for-windows.git
+   cd le-audio-for-windows
+   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+   ```
+3. Put the Bluetooth card on Microsoft's WinUSB driver with Zadig, once:
+   [docs/STAGE1_GUIDE.md](docs/STAGE1_GUIDE.md). Select only the device with
+   USB ID **8087 0033**.
+4. Download Intel's firmware (read its license first):
+   `.venv\Scripts\leaudio-fetch-firmware`
+5. Set up a sound output for the headphones (VB-CABLE recommended) and start
+   the tray app: [docs/USAGE.md](docs/USAGE.md). Pair your headphones from the
+   tray menu.
+
+## Safety and undoing it
+
+- Nothing is written to the card. Intel's firmware is loaded into its RAM at
+  every start.
+- No kernel driver of our own: the card runs on WinUSB, Microsoft's signed
+  driver, and test signing stays off. The app is a normal user-mode program.
+- To go back to normal Windows Bluetooth: tray menu > *Card mode* > *Windows
+  Bluetooth*, or the manual steps in [docs/ROLLBACK.md](docs/ROLLBACK.md).
+
+## How it works
+
+```
+Windows audio ──► sound output (e.g. VB-CABLE) ──► WASAPI loopback capture
+   ──► LC3 encoder (liblc3) ──► Bumble: BAP unicast, one CIS per earbud
+   ──► Intel card on WinUSB (firmware in RAM) ──► earbuds
+```
+
+The details, with measurements and the reasons behind each choice, are in
+[docs/FINDINGS.md](docs/FINDINGS.md) and [docs/DECISIONS.md](docs/DECISIONS.md).
+
+## Development
+
+- Tests run without the card: `.venv\Scripts\python -m pytest`
+- Command-line tools for experiments: `leaudio-card-info`,
+  `leaudio-earbuds-info`, `leaudio-tone`, `leaudio-play`, `leaudio-latency`
+  (quit the tray app first; only one program can use the card).
+- Most of the code was written with [Claude Code](https://claude.com/claude-code).
+  [CLAUDE.md](CLAUDE.md) and `docs/` are the notes those sessions share:
+  status, tasks, findings and decisions.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). Third-party software and
+trademarks: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Bluetooth® is a registered trademark of Bluetooth SIG, Inc. This project is
+not affiliated with Bluetooth SIG, Intel or Panasonic (Technics).

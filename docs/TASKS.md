@@ -1,0 +1,29 @@
+# Tasks
+
+Before starting a task, put yourself down as its owner (session name or id, and the date). When done, change the state and append the result to `FINDINGS.md`.
+
+## Locks
+
+| Resource | Held by | Since |
+|---|---|---|
+| Bluetooth card (AX211) | free (but the user's tray app `leaudio-tray` may hold it, or the card may be in Windows Bluetooth mode: ask the user first) | |
+
+## List
+
+| # | Task | Stage | Owner | State |
+|---|---|---|---|---|
+| 1 | User guide: restore point, Zadig, way back | 1 | session 0c84cf41 (2026-11-30) | done: `docs/STAGE1_GUIDE.md`, followed by the user (card on WinUSB) |
+| 2 | Python environment with Bumble (venv, libusb) | 1 | session 0c84cf41 (2026-11-30) | done: `scripts/setup.ps1` |
+| 3 | Download AX211 firmware from linux-firmware into `firmware/` | 1 | session 0c84cf41 (2026-11-30) | done: `leaudio-fetch-firmware`, 43 files from linux-firmware 3c804b1 |
+| 4 | Script: load firmware and read card capabilities | 1 | session 0c84cf41 (2026-11-30) | done: `leaudio-card-info` PASS on the real card (with the Bumble bootloader workaround, see `FINDINGS.md`) |
+| 5 | Script: pair the AZ100 and read PACS/ASCS/CSIS | 2 | session 0c84cf41 (2026-11-30) | done: `leaudio-earbuds-info`, both earbuds paired and read, latency limits in `FINDINGS.md` |
+| 6 | Build liblc3 for Windows (for Python or Rust/C) | 3 | session 0c84cf41 (2026-11-30) | done: lc3py built from third_party/liblc3 by `scripts/setup.ps1` |
+| 7 | Stream logic: ASE configuration, CIG with two CIS, test tone | 3 | session 0c84cf41 (2026-11-30) | done: `unicast.py` + `leaudio-tone`, tone heard on both earbuds |
+| 8 | Latency measurement | 3 | session 0c84cf41 (2026-11-30) | done: `leaudio-latency`; AZ100 path 143.2 ms vs wired 124.0 ms with the same mic (+19 ms); best estimate about 80 ms absolute |
+| 9 | Capture audio from Windows and send it (Python, then possibly Rust/C) | 4 | session 0c84cf41 (2026-11-30) | works: `leaudio-play` (WASAPI loopback, Python); tuned to about +9 ms over wired (RTN 2 / 8 ms, depth 1, CIG pacing); 2-minute music runs clean |
+| 10 | Everyday use: tray app, auto-connect, Windows output, start with Windows | 4 | session 0c84cf41 (2026-11-30) | works: `leaudio-tray`, `docs/USAGE.md`; VB-Cable AZ100 device not installed yet |
+| 11 | Card modes: LE Audio or Windows Bluetooth (Bose) from the tray | 4 | session 0c84cf41 (2026-11-30) | works both ways without reboot: `leaudio-card-mode`, tray *Card mode* |
+| 12 | For other people: earbud buttons, pairing from the tray, other LE Audio headphones, audio modes | 4 | session 0c84cf41 (2026-12-01) | buttons and pairing tested on the AZ100; stereo headsets in simulation only; installer not started |
+| 13 | Publish on GitHub: README, Apache-2.0 license, third-party notices, headphones icon, addresses masked, fresh history | - | session 0c84cf41 (2026-12-01) | private repo `MaciekTK88/le-audio-for-windows` for the user's review; the user makes it public |
+
+Tasks 2, 3 and 6 do not touch the card and can run in parallel.

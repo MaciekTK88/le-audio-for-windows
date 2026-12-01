@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=77"]  # SPDX license expression (PEP 639)
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "le-audio-for-windows"
+version = "0.1.0"
+description = "LE Audio for Windows: low-latency LE Audio (LC3) headphones via Bumble and WinUSB"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+# scripts/setup.ps1 installs Bumble and lc3py (liblc3) from third_party/
+# (pinned commits), so no versions here. lc3py has no Windows wheel on PyPI.
+dependencies = [
+    "bumble",
+    "lc3py",
+    # WASAPI loopback capture (stage 4) and the output mute/volume check.
+    "PyAudioWPatch>=0.2.12; sys_platform == 'win32'",
+    "pycaw>=20240210; sys_platform == 'win32'",
+    "numpy",  # latency analysis
+    # Tray app (leaudio-tray): icon and menu, icon drawing.
+    "pystray>=0.19.5; sys_platform == 'win32'",
+    "Pillow>=10",
+    # Earbud buttons -> the current Windows media session (leaudio.controls).
+    "winrt-runtime>=3.2,<4; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=3.2,<4; sys_platform == 'win32'",
+    "winrt-Windows.Media.Control>=3.2,<4; sys_platform == 'win32'",
+]
+
+[project.urls]
+Homepage = "https://github.com/MaciekTK88/le-audio-for-windows"
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+leaudio-check-driver = "leaudio.driver_check:main"
+leaudio-fetch-firmware = "leaudio.fetch_firmware:main"
+leaudio-card-info = "leaudio.card_info:main"
+leaudio-earbuds-info = "leaudio.earbuds_info:main"
+leaudio-tone = "leaudio.tone:main"
+leaudio-play = "leaudio.play:main"
+leaudio-latency = "leaudio.latency:main"
+leaudio-card-mode = "leaudio.card_mode:main"
+
+[project.gui-scripts]
+# No console window; started from the Startup folder at login (tray menu).
+leaudio-tray = "leaudio.tray:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Bumble marks its CIG/CIS central API as experimental.
+filterwarnings = ["ignore:Only for testing:FutureWarning"]

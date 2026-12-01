@@ -1,0 +1,13 @@
+third_party/
+firmware/
+.venv/
+__pycache__/
+*.pyc
+build/
+target/
+*.log
+.claude/settings.local.json
+reports/
+*.egg-info/
+.pytest_cache/
+state/
