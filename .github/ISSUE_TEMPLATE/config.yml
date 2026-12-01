@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Usage guide
+    url: https://github.com/MaciekTK88/le-audio-for-windows/blob/main/docs/USAGE.md
+    about: Setup, card modes and the most common error messages.
+  - name: Back to normal Windows Bluetooth
+    url: https://github.com/MaciekTK88/le-audio-for-windows/blob/main/docs/ROLLBACK.md
+    about: How to undo the driver switch by hand.

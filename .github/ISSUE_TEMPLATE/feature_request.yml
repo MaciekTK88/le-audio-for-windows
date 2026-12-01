@@ -1,0 +1,20 @@
+name: Feature request
+description: An idea that would make the app more useful.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The situation and what is missing or awkward today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Your hardware (if it matters)
+      placeholder: Bluetooth card, headphones

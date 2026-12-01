@@ -1,0 +1,43 @@
+# Runs the test suite on Windows (no Bluetooth card there: hardware tests skip).
+# Same setup as on a developer PC: scripts/setup.ps1 clones Bumble and liblc3
+# at the pinned commits and builds liblc3 with MinGW-w64 gcc.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: MinGW-w64 gcc (builds liblc3)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            choco install mingw --no-progress -y
+            "C:\ProgramData\mingw64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+
+      - name: Set up (Bumble and liblc3 at the pinned commits)
+        shell: pwsh
+        run: |
+          gcc --version
+          powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Tests
+        shell: pwsh
+        run: .venv\Scripts\python -m pytest -q

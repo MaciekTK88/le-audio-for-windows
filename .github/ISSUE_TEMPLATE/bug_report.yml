@@ -1,0 +1,62 @@
+name: Bug report
+description: Something does not work as described.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The tray log (tray menu > **Open log**) helps most.
+        It hides most of each Bluetooth address, but read it before posting and
+        remove anything you would rather keep private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: card
+    attributes:
+      label: Bluetooth card
+      description: Device Manager > Bluetooth (or "Universal Serial Bus devices" in LE Audio mode) > Properties > Details > Hardware Ids.
+      options:
+        - Intel AX211 (USB 8087:0033)
+        - Intel AX210 (USB 8087:0032)
+        - Intel BE200 (USB 8087:0036)
+        - Other / not sure
+    validations:
+      required: true
+  - type: input
+    id: headphones
+    attributes:
+      label: Headphones or earbuds
+      placeholder: e.g. Technics EAH-AZ100
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: e.g. Windows 11 Home 24H2 (Settings > System > About)
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run the app
+      options:
+        - Installer
+        - From source (scripts/setup.ps1)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: e.g. 0.1.0, or the output of git rev-parse --short HEAD
+  - type: textarea
+    id: log
+    attributes:
+      label: Tray log (the part around the problem)
+      render: text

@@ -1,0 +1,61 @@
+name: Compatibility report
+description: Tell us how the app works with your headphones and Bluetooth card, good or bad.
+labels: [compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Only one card and one pair of earbuds have been tested so far, so every
+        report helps, including "works fine".
+  - type: input
+    id: headphones
+    attributes:
+      label: Headphones or earbuds
+      placeholder: e.g. Technics EAH-AZ100
+    validations:
+      required: true
+  - type: dropdown
+    id: card
+    attributes:
+      label: Bluetooth card
+      options:
+        - Intel AX211 (USB 8087:0033)
+        - Intel AX210 (USB 8087:0032)
+        - Intel BE200 (USB 8087:0036)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Works
+        - Works with problems (see notes)
+        - Pairs but does not play
+        - Does not pair
+    validations:
+      required: true
+  - type: checkboxes
+    id: features
+    attributes:
+      label: What works
+      options:
+        - label: Pairing from the tray
+        - label: Both earbuds / both channels
+        - label: Earbud buttons (play/pause, next, previous)
+        - label: Reconnects after the case or power off
+        - label: Card mode switch to Windows Bluetooth and back
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Audio mode used
+      options:
+        - Low latency
+        - Balanced
+        - Most stable
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Dropouts, latency feel, anything unusual. Log excerpts welcome (tray menu > Open log).

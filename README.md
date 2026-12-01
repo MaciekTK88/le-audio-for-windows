@@ -1,5 +1,10 @@
 # LE Audio for Windows
 
+[![Tests](https://github.com/MaciekTK88/le-audio-for-windows/actions/workflows/tests.yml/badge.svg)](https://github.com/MaciekTK88/le-audio-for-windows/actions/workflows/tests.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+![Platform: Windows 11](https://img.shields.io/badge/platform-Windows%2011-0078d4.svg)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)
+
 Play Windows audio on **Bluetooth LE Audio** headphones and earbuds (LC3
 codec) with **low latency**, on PCs where Windows does not offer LE Audio.
 
@@ -44,6 +49,18 @@ Bluetooth card and runs LE Audio itself, in user space, with Google's
 - While the app holds the card, **Windows' own Bluetooth is off**: Bluetooth
   mice, keyboards and controllers on the same card stop working until you
   switch the card mode back.
+
+## Known limitations
+
+- **Playback only:** the headphones' microphone is not used yet. For voice
+  chat, use another microphone.
+- **One card model:** only the Intel AX211 is supported so far (see
+  Requirements).
+- **Tested with one pair of earbuds.** Stereo headsets (both channels in one
+  device) are supported in the code but have only been tested against
+  simulated devices.
+- **No release yet:** the installer builds and its parts are tested, but the
+  install and uninstall themselves still need a real-world run.
 
 ## Install
 
@@ -105,6 +122,13 @@ The details, with measurements and the reasons behind each choice, are in
 - Most of the code was written with [Claude Code](https://claude.com/claude-code).
   [CLAUDE.md](CLAUDE.md) and `docs/` are the notes those sessions share:
   status, tasks, findings and decisions.
+
+## Contributing
+
+Reports are the most useful help right now: the issue tracker has a
+**compatibility report** form for your headphones and Bluetooth card, good or
+bad. Code contributions are welcome too, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Security problems: please report them privately ([SECURITY.md](SECURITY.md)).
 
 ## License
 
