@@ -29,7 +29,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from leaudio.paths import FIRMWARE_DIR
+from leaudio.paths import FIRMWARE_DIR, write_text_atomic
 
 LINUX_FIRMWARE_GIT = (
     "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
@@ -149,14 +149,17 @@ def licence_text(commit: str = PINNED_COMMIT) -> str:
 
 
 def is_ready(out_dir: Path = FIRMWARE_DIR) -> bool:
-    """Whether a complete download is in `out_dir` (MANIFEST.json and every
-    file it lists)."""
+    """Whether a complete download is in `out_dir`: MANIFEST.json, no failed
+    file (fetch writes the manifest also when some failed, and the card's own
+    .sfi may be one of them) and every file it lists."""
     try:
         manifest = json.loads((out_dir / "MANIFEST.json").read_text(encoding="utf-8"))
         names = list(manifest["files"])
-    except (OSError, ValueError, KeyError, TypeError):
+        failed = manifest.get("failed", 0)  # missing in manifests from before 2026-12-01
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-    return any(name.endswith(".sfi") for name in names) and all((out_dir / name).is_file() for name in names)
+    return (not failed and any(name.endswith(".sfi") for name in names)
+            and all((out_dir / name).is_file() for name in names))
 
 
 def _print(text: str, error: bool = False) -> None:
@@ -234,8 +237,9 @@ def fetch(
         "linux_firmware_commit": commit,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "files": dict(sorted(manifest_files.items())),
+        "failed": failures,
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    write_text_atomic(manifest_path, json.dumps(manifest, indent=2) + "\n")
     log(f"Wrote {manifest_path}", False)
     if failures:
         raise SystemExit(f"{failures} file(s) failed, see messages above.")

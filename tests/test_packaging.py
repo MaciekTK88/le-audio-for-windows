@@ -69,6 +69,10 @@ def test_firmware_ready_needs_every_listed_file(tmp_path):
         (tmp_path / name).write_bytes(b"x")
     assert not fetch_firmware.is_ready(tmp_path)
     (tmp_path / "ibt-0040-0041.ddc").write_bytes(b"x")
+    assert fetch_firmware.is_ready(tmp_path)  # a manifest from before "failed" existed
+    (tmp_path / "MANIFEST.json").write_text(json.dumps({**manifest, "failed": 1}), encoding="utf-8")
+    assert not fetch_firmware.is_ready(tmp_path)  # some other file than these failed
+    (tmp_path / "MANIFEST.json").write_text(json.dumps({**manifest, "failed": 0}), encoding="utf-8")
     assert fetch_firmware.is_ready(tmp_path)
 
 
