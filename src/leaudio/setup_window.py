@@ -26,7 +26,7 @@ import threading
 import webbrowser
 from typing import Any
 
-from leaudio import audio_output, card_mode, fetch_firmware, headphones, pair_window, paths, ui
+from leaudio import audio_output, card_mode, cards, fetch_firmware, headphones, pair_window, paths, ui
 
 logger = logging.getLogger(__name__)
 
@@ -38,12 +38,13 @@ _open = threading.Lock()  # one window at a time
 
 @dataclasses.dataclass
 class Checks:
-    card: str  # le, windows-ready, windows, missing, other, unknown (see read_card)
+    card: str  # le, windows-ready, windows, missing, several, other, unknown (see read_card)
     firmware: bool
     device: str  # the playback device the service captures (Config.device)
     device_found: bool
     outputs: list[str]  # active playback devices, to pick one
     saved: list[str]  # names of saved headphones
+    card_model: cards.CardModel | None = None  # the present card, when there is exactly one
 
 
 @dataclasses.dataclass
@@ -54,22 +55,26 @@ class Step:
     actions: list[tuple[str, str]]  # (button label, action key for the window)
 
 
-def read_card() -> str:
-    """le: on WinUSB (ready). windows-ready: Windows Bluetooth mode, but Zadig
-    ran once, so the tray can switch. windows: Intel driver and no WinUSB
-    package yet (Zadig needed). missing: no 8087:0033. other: another driver."""
+def read_card() -> tuple[str, cards.CardModel | None]:
+    """(state, model of the present card). States: le: on WinUSB (ready).
+    windows-ready: Windows Bluetooth mode, but Zadig ran once, so the tray can
+    switch. windows: Intel driver and no WinUSB package yet (Zadig needed).
+    missing: none of cards.KNOWN. several: more than one of them (the app
+    refuses to pick). other: another driver."""
     try:
-        service = card_mode.card_service()
+        card = card_mode.present_card()
+    except card_mode.SeveralCards:
+        return "several", None
     except (OSError, card_mode.ModeError):
-        return "unknown"
-    if service is None:
-        return "missing"
-    kind = service.lower()
+        return "unknown", None
+    if card is None:
+        return "missing", None
+    kind = card.service.lower()
     if kind == "winusb":
-        return "le"
+        return "le", card.model
     if kind in card_mode.WINDOWS_SERVICES:
-        return "windows-ready" if card_mode.winusb_package_available() else "windows"
-    return "other"
+        return ("windows-ready" if card_mode.winusb_package_available() else "windows"), card.model
+    return "other", card.model
 
 
 def read_checks(service: Any) -> Checks:
@@ -80,8 +85,10 @@ def read_checks(service: Any) -> Checks:
     except Exception:  # noqa: BLE001 - no audio service, COM trouble: show the step as open
         logger.exception("could not list the playback devices")
         outputs = []
+    card, model = read_card()
     return Checks(
-        card=read_card(),
+        card=card,
+        card_model=model,
         firmware=fetch_firmware.is_ready(paths.FIRMWARE_DIR),
         device=device,
         device_found=any(audio_output.name_matches(device, name) for name in outputs),
@@ -96,16 +103,34 @@ def needed(checks: Checks) -> bool:
     return not (card_ok and checks.firmware and checks.device_found and checks.saved)
 
 
+def _untested_note(model: cards.CardModel | None) -> str:
+    if model is None or model.tested:
+        return ""
+    return (f"\nSupport for the {model.name} is experimental: nobody has tried it with this app yet. "
+            "Please tell us how it works (GitHub issue, \"Compatibility report\").")
+
+
+def _zadig_usb_id(model: cards.CardModel | None) -> str:
+    """What the USB ID boxes in Zadig must show: this PC's card, else any known one."""
+    if model is not None:
+        return f"8087 and {model.pid:04X}"
+    return "8087 and " + " or ".join(f"{m.pid:04X} ({m.name})" for m in cards.KNOWN)
+
+
 def steps(checks: Checks) -> list[Step]:
     card_ready = checks.card == "le"
+    model = checks.card_model
+    note = _untested_note(model)
     result = []
 
     if card_ready:
-        card = Step("1. Bluetooth card", True, "The Intel AX211 is on the WinUSB driver and ready for LE Audio.", [])
+        name = model.name if model is not None else "Intel card"
+        card = Step("1. Bluetooth card", True,
+                    f"The {name} is on the WinUSB driver and ready for LE Audio.{note}", [])
     elif checks.card == "windows-ready":
         card = Step("1. Bluetooth card", True,
                     "The card is in Windows Bluetooth mode (Windows' own Bluetooth uses it). "
-                    "Switch to LE Audio here or in the tray menu > Card mode.",
+                    f"Switch to LE Audio here or in the tray menu > Card mode.{note}",
                     [("Switch to LE Audio", "switch-le")])
     elif checks.card == "windows":
         card = Step("1. Bluetooth card", False,
@@ -113,16 +138,21 @@ def steps(checks: Checks) -> list[Step]:
                     "a one-time step with the free tool Zadig (it asks for admin rights):\n"
                     "  a. Download Zadig from its website and run it.\n"
                     "  b. Menu Options > tick List All Devices.\n"
-                    "  c. Pick \"Intel(R) Wireless Bluetooth(R)\". The USB ID boxes must show 8087 and 0033 "
+                    f"  c. Pick \"Intel(R) Wireless Bluetooth(R)\". The USB ID boxes must show {_zadig_usb_id(model)} "
                     "(third box empty). Anything else: stop, it could be your keyboard.\n"
                     "  d. On the right of the green arrow choose WinUSB, click Replace Driver, wait for success.\n"
                     "While the card is on WinUSB, Windows' own Bluetooth is off; tray menu > Card mode "
-                    "switches back in a few seconds whenever you need it.",
+                    f"switches back in a few seconds whenever you need it.{note}",
                     [("Open the Zadig website", "zadig")])
     elif checks.card == "missing":
         card = Step("1. Bluetooth card", False,
-                    "No Intel AX211 Bluetooth card (USB 8087:0033) found. Only this card is supported so far. "
+                    f"No supported Intel Bluetooth card found: {cards.supported_text()}. "
                     "If your PC has one: is Bluetooth switched on in Windows or the BIOS? Try a restart.", [])
+    elif checks.card == "several":
+        card = Step("1. Bluetooth card", False,
+                    "More than one supported Intel Bluetooth card is present. This app works only when "
+                    "exactly one is: it never guesses which device to change. Unplug the extra one "
+                    "(a USB adapter, for example), then Check again.", [])
     elif checks.card == "other":
         card = Step("1. Bluetooth card", False,
                     "The card uses a driver this app cannot use (not WinUSB, not Intel's). Run Zadig again "

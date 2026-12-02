@@ -42,9 +42,14 @@ Bluetooth card and runs LE Audio itself, in user space, with Google's
 ## Requirements
 
 - Windows 11, 64-bit (tested on Windows 11 Home).
-- An **Intel AX211** Bluetooth card (USB ID `8087:0033`). The AX210 and BE200
-  use the same firmware loader in Bumble and may work after small changes,
-  but they are not supported yet.
+- An Intel Bluetooth card:
+  - **Intel AX211** (USB ID `8087:0033`): tested, used every day.
+  - **Intel AX210** (USB ID `8087:0032`) and **Intel BE200** (USB ID
+    `8087:0036`): **experimental and untested.** The app accepts them and
+    Bumble's firmware loader supports them, but nobody has tried them with
+    this app yet. If you have one, please try it and open a *Compatibility
+    report* issue, whether it works or not.
+  - Exactly one of these must be present: with two, the app refuses to pick.
 - LE Audio headphones or earbuds (tested: Technics EAH-AZ100).
 - While the app holds the card, **Windows' own Bluetooth is off**: Bluetooth
   mice, keyboards and controllers on the same card stop working until you
@@ -54,8 +59,8 @@ Bluetooth card and runs LE Audio itself, in user space, with Google's
 
 - **Playback only:** the headphones' microphone is not used yet. For voice
   chat, use another microphone.
-- **One card model:** only the Intel AX211 is supported so far (see
-  Requirements).
+- **One tested card model:** only the Intel AX211 has been tested; the AX210
+  and BE200 are experimental (see Requirements).
 - **Tested with one pair of earbuds.** Stereo headsets (both channels in one
   device) are supported in the code but have only been tested against
   simulated devices.
@@ -84,7 +89,8 @@ Apps* like any other app. Details: [docs/INSTALL.md](docs/INSTALL.md).
    ```
 3. Put the Bluetooth card on Microsoft's WinUSB driver with Zadig, once:
    [docs/STAGE1_GUIDE.md](docs/STAGE1_GUIDE.md). Select only the device with
-   USB ID **8087 0033**.
+   USB ID **8087 0033** (AX211), or **8087 0032** (AX210) or **8087 0036**
+   (BE200), both untested.
 4. Download Intel's firmware (read its license first):
    `.venv\Scripts\leaudio-fetch-firmware`
 5. Set up a sound output for the headphones (VB-CABLE recommended) and start

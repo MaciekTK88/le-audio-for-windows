@@ -100,7 +100,7 @@ The user wants other people to be able to use the app. Decisions:
 - License Apache-2.0, the same as Bumble and liblc3 (it has a patent grant). Dependencies and their licenses are in `THIRD_PARTY_NOTICES.md`; the LGPL parts (pystray, python-libusb1, libusb) stay separate, replaceable files. Intel's firmware, VB-CABLE and Zadig are not distributed: the user downloads them.
 - The old history contained the user's e-mail address and the Bluetooth addresses of their devices, so the public repository starts with one fresh commit. The old history stays in the local branch `private-history`. Addresses in tracked files are placeholders now.
 - The icon shows headphones instead of the Bluetooth logo (a Bluetooth SIG trademark).
-- AX210 and BE200 support is left for later: Bumble supports both, but they are untested, and the code that picks the card would conflict with the unmerged installer branch.
+- AX210 and BE200 support is left for later: Bumble supports both, but they are untested, and the code that picks the card would conflict with the unmerged installer branch. **Replaced 2026-12-02** ("AX210 and BE200 accepted, experimental", below).
 - The repository starts private, for the user's review; the user makes it public.
 
 ## 2026-12-01: Prompt-free card switching only for a protected install (replaces the task part of "The Bose through a card mode switch")
@@ -126,3 +126,14 @@ Adds to the card-mode decision (2026-11-30, "Mode switch"): towards Windows Blue
 ## 2026-12-01: One UI thread with one Tk root for all windows
 
 Replaces "a tkinter window in its own thread" (pairing window, setup guide). A `tk.Tk` freed in another thread makes Tcl abort the process, and Python's cyclic garbage collector frees objects in whatever thread runs it; with one root per window thread that is only a matter of time (it crashed the installed app at a stream start, FINDINGS 2026-12-01). `leaudio.ui` keeps one hidden root for the app's whole run in one thread running its main loop; windows are `Toplevel`s built there through `ui.call`, other threads hand over data through queues, and `ui.stop()` at quit frees Tk in its own thread. Tests open and close the real windows and then collect garbage in another thread.
+
+## 2026-12-02: AX210 and BE200 accepted, experimental (replaces "AX210 and BE200 support is left for later", 2026-12-01)
+
+Session peaceful-sinoussi-a8029b, task 16. The installer branch is merged, so the card selection no longer conflicts with it. The maintainer has only an AX211: nothing on the new cards could be tried.
+
+- **One list of cards** (`src/leaudio/cards.py`): Intel AX211 8087:0033 (tested), AX210 8087:0032 and BE200 8087:0036 (experimental, untested). The same three IDs as Bumble's `INTEL_USB_PRODUCTS` (a test checks this). Others (AX200, AX201, ...) stay out: Bumble's firmware loader does not handle them.
+- **The present card is found at run time**, by its Windows device instance id: SetupAPI in `card_mode` (driver switch, tray polling, setup guide), Get-PnpDevice in `driver_check` (before opening). Its PID gives the Bumble transport (`usb:8087:XXXX`) and the SetupAPI device. The CLI tools' `--transport` default is now "the present card's".
+- **Exactly one, or nothing.** An instance id counts only if it starts with `USB\VID_8087&PID_XXXX\` for a listed PID (no interface `&MI_xx`, no other PID). With none or more than one present, the driver switch raises before it disables anything (`_CardDevice`), `link.card` refuses to open the card, `current_mode` is unknown, and the setup guide says to unplug the extra one. The app never picks one of two. This keeps the safety rule from `CLAUDE.md`: only the one known card is ever touched.
+- **If Windows cannot be asked** (PowerShell fails, state UNKNOWN), `link.card` opens the AX211's transport, as before. Rare, and the error then names the transport.
+- **The AX211 path is unchanged:** the same device is found, the same transport opened, the same driver packages picked; only messages and one log line ("Intel card: mode ..., variant ..., firmware ...") were added. Checked read-only on this PC (FINDINGS 2026-12-02).
+- **Experimental means said everywhere a user meets it:** the setup guide (a note under step 1, and the Zadig step names this PC's exact USB ID), a log warning at each card start, README, INSTALL, STAGE1_GUIDE, USAGE, SECURITY, the installer's first page and the issue forms.

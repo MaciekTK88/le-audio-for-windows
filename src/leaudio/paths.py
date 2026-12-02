@@ -70,11 +70,7 @@ def admin_dir(packaged: bool = PACKAGED) -> pathlib.Path:
 
 ADMIN_DIR = admin_dir()
 
-# Intel AX211 Bluetooth card. Always open it by VID:PID, never by device index,
-# so nothing else can be opened by mistake.
-CARD_VID = 0x8087
-CARD_PID = 0x0033
-CARD_TRANSPORT = f"usb:{CARD_VID:04X}:{CARD_PID:04X}"
+# The Bluetooth cards (USB IDs) the app may use, and finding the present one: cards.py.
 
 
 def write_text_atomic(path: pathlib.Path, text: str) -> None:

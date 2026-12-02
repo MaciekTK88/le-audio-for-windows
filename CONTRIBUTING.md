@@ -4,9 +4,10 @@ Thanks for helping! The most useful contributions right now:
 
 - **Compatibility reports** for your headphones and Bluetooth card (there is
   an issue form for it), including "works fine".
-- **Support for more Intel cards** (AX210, BE200): Bumble already loads
-  their firmware; the card selection in `paths.py` / `card_mode.py` is the
-  missing part.
+- **Testing the Intel AX210 and BE200.** The app accepts them (USB IDs
+  `8087:0032` and `8087:0036`, list in `src/leaudio/cards.py`), but nobody
+  has tried them yet. If you have one, a compatibility report helps a lot,
+  whether it works or not.
 - Bug reports with the relevant part of the tray log.
 
 ## Development setup

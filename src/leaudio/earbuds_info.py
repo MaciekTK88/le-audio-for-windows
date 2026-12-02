@@ -50,7 +50,7 @@ from bumble.transport.common import TransportInitError
 from leaudio import driver_check, le_audio
 from leaudio.ascs_client import AseClient
 from leaudio.intel_card import make_driver
-from leaudio.paths import CARD_TRANSPORT, REPORTS_DIR, STATE_DIR, use_project_firmware_dir, write_text_atomic
+from leaudio.paths import REPORTS_DIR, STATE_DIR, use_project_firmware_dir, write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -568,11 +568,12 @@ async def run(args: argparse.Namespace, report: dict[str, Any]) -> int:
     state = driver_check.read_state()
     if state.kind not in (driver_check.WINUSB, driver_check.UNKNOWN):
         raise SetupError(driver_check.describe(state))
+    name = args.transport or driver_check.card_transport(state)
 
     try:
-        transport = await open_transport(args.transport)
+        transport = await open_transport(name)
     except (TransportInitError, usb1.USBError, ValueError) as error:
-        raise SetupError(f"Could not open {args.transport}: {error!r}") from error
+        raise SetupError(f"Could not open {name}: {error!r}") from error
 
     async with transport:
         identity = load_identity(args.state_dir)
@@ -694,7 +695,8 @@ def save_set_state(state_dir: Path, sirk: bytes, earbuds: list[dict[str, Any]]) 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Pair LE Audio earbuds and read their LE Audio limits.")
-    parser.add_argument("--transport", default=CARD_TRANSPORT)
+    parser.add_argument("--transport", default=None,
+                        help="Bumble transport (default: the present card's, e.g. usb:8087:0033)")
     parser.add_argument("--scan-seconds", type=float, default=15.0)
     parser.add_argument("--scan-only", action="store_true", help="only list LE Audio advertisers")
     parser.add_argument(

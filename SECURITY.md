@@ -16,10 +16,12 @@ The app is a normal user-mode program. Admin rights are needed only to switch
 the Bluetooth card's driver (tray menu > *Card mode*), and Windows asks for
 them with a UAC prompt:
 
-- The switch only ever touches the one USB device `8087:0033` (the Intel
-  AX211), and only installs one of two driver packages that Windows already
-  has: Zadig's WinUSB package or Intel's Bluetooth package
-  (`src/leaudio/card_mode.py`).
+- The switch only ever touches one USB device: the Intel Bluetooth card,
+  found by its USB ID in a fixed list (`8087:0033` AX211; experimental:
+  `8087:0032` AX210, `8087:0036` BE200; `src/leaudio/cards.py`). If none or
+  more than one of them is present, it refuses and changes nothing. It only
+  installs one of two driver packages that Windows already has: Zadig's
+  WinUSB package or Intel's Bluetooth package (`src/leaudio/card_mode.py`).
 - Switching without a prompt (scheduled tasks that run the switch elevated) is
   set up only for an installed copy whose folder only administrators can
   change, normally Program Files (`src/leaudio/acl.py`). A copy run from

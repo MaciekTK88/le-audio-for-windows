@@ -23,7 +23,7 @@ from bumble.transport.common import TransportInitError
 
 from leaudio import card_mode, driver_check, earbuds_info, fetch_firmware, le_audio, unicast
 from leaudio.intel_card import make_driver, reboot_to_bootloader
-from leaudio.paths import CARD_TRANSPORT, FIRMWARE_DIR, use_project_firmware_dir
+from leaudio.paths import FIRMWARE_DIR, use_project_firmware_dir
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ class PeerLeft(Exception):
 @dataclasses.dataclass
 class LinkOptions:
     setting: le_audio.Lc3Setting = SETTINGS["48_5"]
-    transport: str = CARD_TRANSPORT
+    transport: str | None = None  # None: the present card's (driver_check.card_transport)
     state_dir: Path = earbuds_info.STATE_DIR
     context: str = "media"
     presentation_delay_us: int | None = None
@@ -131,8 +131,12 @@ async def card(
     if not fetch_firmware.is_ready(FIRMWARE_DIR):
         raise SetupError("Intel's Bluetooth firmware is not downloaded yet: tray menu > Setup guide "
                          "(or leaudio-fetch-firmware)")
+    name = options.transport or driver_check.card_transport(state)
+    if state.card is not None and not state.card.tested:
+        logger.warning("card: %s; please report how it works (GitHub issue, compatibility report)",
+                       state.card.label)
     for attempt in range(3):
-        transport = await _open_card_transport(options, retry=attempt > 0)
+        transport = await _open_card_transport(name, retry=attempt > 0)
         async with transport:
             identity = earbuds_info.load_identity(options.state_dir)
             device = earbuds_info.make_device(transport, identity, options.state_dir)
@@ -160,13 +164,14 @@ async def card(
     raise SetupError("The card did not come back after restarting it")
 
 
-async def _open_card_transport(options: LinkOptions, retry: bool) -> Any:
-    """Open the card; after a restart give it a few seconds to come back."""
+async def _open_card_transport(name: str, retry: bool) -> Any:
+    """Open the card (Bumble transport `name`); after a restart give it a few
+    seconds to come back."""
     for _ in range(10 if retry else 1):
         if retry:
             await asyncio.sleep(1.0)
         try:
-            return await open_transport(options.transport)
+            return await open_transport(name)
         except (TransportInitError, usb1.USBError, ValueError) as error:
             last = error
     if card_mode.restart_pending():
@@ -175,7 +180,7 @@ async def _open_card_transport(options: LinkOptions, retry: bool) -> Any:
             "Tray menu > Card mode > LE Audio again, or restart Windows."
         ) from last
     raise SetupError(
-        f"Could not open the Bluetooth card ({options.transport}: {last!r}). Another program may be "
+        f"Could not open the Bluetooth card ({name}: {last!r}). Another program may be "
         "using it, for example a second copy of this app or one of its command-line tools."
     ) from last
 

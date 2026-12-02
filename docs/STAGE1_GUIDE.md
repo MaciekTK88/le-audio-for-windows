@@ -36,7 +36,8 @@ A restore point starts small but grows with every file that changes afterwards, 
 1. Download Zadig from its official site, https://zadig.akeo.ie/, and run it. Allow it to make changes (UAC prompt).
 2. Menu **Options**, tick **List All Devices**. Without this, Zadig hides devices that already have a driver.
 3. In the device list, choose **Intel(R) Wireless Bluetooth(R)**.
-4. **Check the USB ID before going on.** The boxes next to "USB ID" must show `8087` and `0033`, and the third box must be empty. If you see anything else, stop. The wrong device could be, for example, your keyboard.
+4. **Check the USB ID before going on.** The boxes next to "USB ID" must show `8087` and `0033` (Intel AX211), and the third box must be empty. If you see anything else, stop. The wrong device could be, for example, your keyboard.
+   - Experimental and untested: an **Intel AX210** shows `8087` `0032`, an **Intel BE200** shows `8087` `0036`. The app accepts these too (exactly one card present), but nobody has tried them with it yet.
 5. On the left of the green arrow, Zadig shows the current (Intel) driver. On the right, choose **WinUSB** (not libusbK, not libusb-win32, not USB Serial).
 6. Click **Replace Driver** and wait. It can take a minute or two. Zadig then reports success.
 
@@ -67,7 +68,7 @@ It loads firmware into RAM (a few seconds), reads what the card supports and end
 
 ## If something goes wrong
 
-- **"Could not open usb:8087:0033"**: check `leaudio-check-driver`. Make sure no other program uses the card (another session, a `bumble-*` tool).
+- **"Could not open usb:8087:0033"** (`0032` on an AX210, `0036` on a BE200): check `leaudio-check-driver`. Make sure no other program uses the card (another session, a `bumble-*` tool).
 - **Timeout**: restart the computer. That resets the card (firmware in RAM is gone), and the WinUSB driver stays.
 - **"does not accept hardware variant 0x.."**: do not force anything yourself. The session reading the card writes this into `FINDINGS.md` and decides about `--allow-variant`.
 - **Bluetooth works in Windows again by itself**: Windows Update has put the Intel driver back. Repeat step 2.
