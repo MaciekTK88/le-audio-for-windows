@@ -25,7 +25,8 @@ UNKNOWN = "unknown"  # could not ask Windows
 
 _PS_SCRIPT = rf"""
 $ErrorActionPreference = 'SilentlyContinue'
-$items = @(Get-PnpDevice | Where-Object {{ $_.InstanceId -like 'USB\VID_{CARD_VID:04X}&PID_{CARD_PID:04X}*' }} | ForEach-Object {{
+$all = @(Get-PnpDevice)
+$items = @($all | Where-Object {{ $_.InstanceId -like 'USB\VID_{CARD_VID:04X}&PID_{CARD_PID:04X}*' }} | ForEach-Object {{
   $id = $_.InstanceId
   [pscustomobject]@{{
     InstanceId    = $id
@@ -39,7 +40,7 @@ $items = @(Get-PnpDevice | Where-Object {{ $_.InstanceId -like 'USB\VID_{CARD_VI
   }}
 }})
 # Devices that did not answer (e.g. the card after a failed restart, 2026-12-02).
-$failed = @(Get-PnpDevice -PresentOnly | Where-Object {{ $_.InstanceId -like 'USB\VID_0000&PID_0002\*' }} | ForEach-Object {{ $_.InstanceId }})
+$failed = @($all | Where-Object {{ $_.Present -and $_.InstanceId -like 'USB\VID_0000&PID_0002\*' }} | ForEach-Object {{ $_.InstanceId }})
 ConvertTo-Json -InputObject @{{ Card = $items; Failed = $failed }} -Depth 4
 """
 

@@ -233,7 +233,7 @@ async def test_the_tray_says_how_to_finish_a_half_done_switch(monkeypatch):
     monkeypatch.setattr(link, "open_transport", refused)
     monkeypatch.setattr(card_mode, "restart_pending", lambda: True)
     with pytest.raises(link.SetupError, match="Card mode > LE Audio again, or restart Windows"):
-        await link._open_card_transport(link.LinkOptions(), retry=False)
+        await link._open_card_transport(link.LinkOptions())
 
 
 def test_switching_to_le_audio_no_longer_asks_for_a_firmware_restart(monkeypatch, tmp_path):

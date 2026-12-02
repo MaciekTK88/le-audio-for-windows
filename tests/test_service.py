@@ -301,6 +301,16 @@ def test_card_mode_and_driver_check_agree_on_windows_drivers(monkeypatch):
         assert driver_check.classify([device]) == driver_check.WINDOWS_BT
 
 
+def test_a_long_status_fits_in_a_notification():
+    """Windows holds 255 characters; pystray raised ValueError for the stuck-card message."""
+    from leaudio import driver_check
+
+    assert tray.notification_text("Streaming") == "Streaming"
+    text = tray.notification_text(driver_check.STUCK_MESSAGE)
+    assert len(driver_check.STUCK_MESSAGE) > tray.NOTIFICATION_MAX >= len(text)
+    assert text.endswith("…") and driver_check.STUCK_MESSAGE.startswith(text[:-1])
+
+
 def test_the_tray_log_hides_most_of_each_bluetooth_address():
     import logging
 

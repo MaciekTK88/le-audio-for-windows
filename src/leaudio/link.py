@@ -136,8 +136,9 @@ async def card(
     # bootloader to load ours failed once in six times on 2026-12-02 (the card
     # stayed off the USB bus until Windows restarted). Bumble then only
     # applies the DDC. After a PC start the card loads ours, as before.
-    card_mode.RELOAD_FIRMWARE_FLAG.unlink(missing_ok=True)  # left by older versions
-    transport = await _open_card_transport(options, retry=False)
+    with contextlib.suppress(OSError):
+        card_mode.RELOAD_FIRMWARE_FLAG.unlink(missing_ok=True)  # left by older versions
+    transport = await _open_card_transport(options)
     async with transport:
         identity = earbuds_info.load_identity(options.state_dir)
         device = earbuds_info.make_device(transport, identity, options.state_dir)
@@ -155,15 +156,12 @@ async def card(
             unicast.end_high_resolution_timers()
 
 
-async def _open_card_transport(options: LinkOptions, retry: bool) -> Any:
-    """Open the card; after a restart give it a few seconds to come back."""
-    for _ in range(10 if retry else 1):
-        if retry:
-            await asyncio.sleep(1.0)
-        try:
-            return await open_transport(options.transport)
-        except (TransportInitError, usb1.USBError, ValueError) as error:
-            last = error
+async def _open_card_transport(options: LinkOptions) -> Any:
+    """Open the card, or SetupError saying why it could not be opened."""
+    try:
+        return await open_transport(options.transport)
+    except (TransportInitError, usb1.USBError, ValueError) as error:
+        last = error
     if card_mode.restart_pending():
         raise SetupError(
             "The switch to LE Audio is not finished: Windows' own Bluetooth still runs on the card. "

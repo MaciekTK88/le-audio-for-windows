@@ -106,7 +106,7 @@ that shows up is used.
 | The switch to LE Audio is not finished ... | Tray > *Card mode* > *LE Audio* again, or restart Windows |
 | Could not switch ... Windows is still using a Bluetooth device ... | Stop the audio playing on Bluetooth headphones or disconnect them in Windows' Bluetooth settings, then switch again |
 | Could not open usb:8087:0033 ... | Another tool uses the card; close it |
-| No earbuds / no bond ... | Pair once: `leaudio-earbuds-info` |
+| No headphones paired yet / Pair ... again | Tray > *Pair new headphones...* (section 3) |
 
 ## Card modes: LE Audio or Windows Bluetooth
 

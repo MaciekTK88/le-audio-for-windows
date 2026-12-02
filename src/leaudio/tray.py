@@ -33,6 +33,9 @@ logger = logging.getLogger("leaudio.tray")
 
 LOG_PATH = REPORTS_DIR / "leaudio-tray.log"
 MUTEX_NAME = "Local\\le-audio-for-windows-tray"
+# A notification's text holds at most 255 characters (NOTIFYICONDATAW.szInfo,
+# 256 with the terminating zero); pystray fails on a longer one.
+NOTIFICATION_MAX = 255
 # Set by `leaudio-tray --quit` (the installer and uninstaller): the running
 # tray quits as from its menu (closes the stream, gives the output back).
 QUIT_EVENT_NAME = "Local\\le-audio-for-windows-quit"
@@ -70,6 +73,14 @@ def saved_headphones_items(pystray: Any, saved: list[Any], forget: Any) -> list[
 
 
 _ADDRESS = re.compile(r"\b(?:[0-9A-Fa-f]{2}([:-])){5}([0-9A-Fa-f]{2})\b")
+
+
+def notification_text(text: str) -> str:
+    """`text`, cut at a word to fit a Windows notification."""
+    if len(text) <= NOTIFICATION_MAX:
+        return text
+    cut = text[:NOTIFICATION_MAX - 1].rsplit(" ", 1)[0]
+    return cut.rstrip(" ,.:;(") + "…"
 
 
 def mask_addresses(text: str) -> str:
@@ -263,7 +274,7 @@ def main(argv: list[str] | None = None) -> None:
         on/off switch is the menu's Bluetooth item."""
         try:
             tray_icon.remove_notification()
-            tray_icon.notify(service.status.text, "LE Audio for Windows")
+            tray_icon.notify(notification_text(service.status.text), "LE Audio for Windows")
         except Exception:  # noqa: BLE001 - a notification is not worth an error
             logger.exception("could not show the status notification")
 
