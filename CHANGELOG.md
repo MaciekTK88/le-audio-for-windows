@@ -4,6 +4,39 @@ All notable changes to this project. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change how things work.
 
+## [Unreleased]
+
+### Added
+
+- **Intel AX210 (USB `8087:0032`) and BE200 (`8087:0036`), experimental and
+  untested.** The app finds the present card at run time and uses its USB ID
+  for opening it, for the driver switch and in the setup guide's Zadig step.
+  Nobody has tried these two cards with the app yet; reports are welcome.
+  The AX211 works exactly as before.
+- Release installers are built by GitHub Actions from a tag, with
+  `SHA256SUMS.txt`; the bundled PyPI wheels are pinned by SHA-256.
+
+### Changed
+
+- A left click on the tray icon shows the status as a notification instead
+  of turning Bluetooth on or off (one click right after a card switch used
+  to stop the stream). Bluetooth on/off is in the tray menu.
+- After Windows Bluetooth mode the card keeps the firmware Intel's driver
+  loaded until the next PC start. Restarting the card to load ours once
+  left it unresponsive until Windows restarted.
+
+### Fixed
+
+- A card that stopped responding ("Unknown USB Device (Device Descriptor
+  Request Failed)") is recognised: the tray says to restart Windows instead
+  of asking about the BIOS.
+
+### Security
+
+- The driver switch still touches only one device: the present card from a
+  fixed list of USB IDs (`src/leaudio/cards.py`). With none or more than one
+  of them present, it refuses and changes nothing.
+
 ## [0.1.0] - 2026-12-01
 
 First public preview. **Experimental:** developed and tested on one PC (Intel

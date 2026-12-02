@@ -22,8 +22,8 @@ body:
       description: Device Manager > Bluetooth (or "Universal Serial Bus devices" in LE Audio mode) > Properties > Details > Hardware Ids.
       options:
         - Intel AX211 (USB 8087:0033)
-        - Intel AX210 (USB 8087:0032)
-        - Intel BE200 (USB 8087:0036)
+        - Intel AX210 (USB 8087:0032, experimental)
+        - Intel BE200 (USB 8087:0036, experimental)
         - Other / not sure
     validations:
       required: true

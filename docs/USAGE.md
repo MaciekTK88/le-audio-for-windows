@@ -105,7 +105,8 @@ that shows up is used.
 | The Bluetooth card stopped responding ... | Restart Windows. Still missing: shut down, switch the PC off at the power supply for 30 s. Or Device Manager > *Universal Serial Bus controllers* > *Unknown USB Device (Device Descriptor Request Failed)* > Uninstall device, then *Action > Scan for hardware changes* |
 | The switch to LE Audio is not finished ... | Tray > *Card mode* > *LE Audio* again, or restart Windows |
 | Could not switch ... Windows is still using a Bluetooth device ... | Stop the audio playing on Bluetooth headphones or disconnect them in Windows' Bluetooth settings, then switch again |
-| Could not open usb:8087:0033 ... | Another tool uses the card; close it |
+| Could not open the Bluetooth card (usb:8087:0033 ...) (`0032` AX210, `0036` BE200) | Another tool uses the card; close it |
+| More than one supported Intel Bluetooth card is present ... | The app works only with exactly one of the AX211 / AX210 / BE200; unplug the extra one |
 | No headphones paired yet / Pair ... again | Tray > *Pair new headphones...* (section 3) |
 
 ## Card modes: LE Audio or Windows Bluetooth
@@ -139,8 +140,11 @@ removes them, or `leaudio-card-mode remove-setup` does. `leaudio-card-mode
 status` shows the mode, whether prompt-free switching is set up, and the
 drivers Windows has for the card.
 
-Only the Bluetooth card (USB 8087:0033) is ever touched, and only with the
-two drivers it already has (Intel's and the WinUSB one Zadig made).
+Only the Bluetooth card is ever touched: the one present device with USB ID
+8087:0033 (AX211), or 8087:0032 (AX210) or 8087:0036 (BE200), both
+experimental and untested. With none or more than one of them present,
+nothing is switched. It only gets the two drivers it already has (Intel's and
+the WinUSB one Zadig made).
 
 If a switch ends with "Restart Windows to finish", restart: the switch
 completes during the restart. The log is `reports/card-mode.log` in the

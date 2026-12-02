@@ -122,6 +122,7 @@ def test_evaluate_on_empty_report_fails():
 @pytest.mark.parametrize("args", [[], ["--no-load", "--allow-variant", "0x18"]])
 def test_parse_args(args):
     parsed = card_info.parse_args(args)
-    assert parsed.transport == "usb:8087:0033"
+    assert parsed.transport is None  # the present card's, found at run time (driver_check.card_transport)
+    assert card_info.parse_args(["--transport", "usb:8087:0036"]).transport == "usb:8087:0036"
     if "--allow-variant" in args:
         assert parsed.allow_variant == [0x18] and parsed.load is False

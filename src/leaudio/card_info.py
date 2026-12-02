@@ -1,7 +1,8 @@
-"""Load firmware into the AX211 (RAM only) and report what it supports for LE Audio.
+"""Load firmware into the Intel card (RAM only) and report what it supports for LE Audio.
 
 Steps:
-  1. Check that Windows has WinUSB on USB 8087:0033 (read-only).
+  1. Check that Windows has WinUSB on the present card (cards.KNOWN: USB
+     8087:0033 AX211; experimental: 8087:0032 AX210, 8087:0036 BE200), read-only.
   2. Open the card with Bumble and read Intel's version info: mode, hardware
      variant, CNVI/CNVR and so the firmware file name.
   3. Unless --no-load: load ibt-<CNVI>-<CNVR>.sfi/.ddc from firmware/ into RAM.
@@ -39,14 +40,13 @@ from bumble.host import Host
 from bumble.transport import open_transport
 from bumble.transport.common import TransportInitError
 
-from leaudio import driver_check
+from leaudio import cards, driver_check
 from leaudio.intel_card import (
     ReportingIntelDriver,
     firmware_base_name,
     loading_problems,
 )
 from leaudio.paths import (
-    CARD_TRANSPORT,
     FIRMWARE_DIR,
     REPORTS_DIR,
     use_project_firmware_dir,
@@ -453,17 +453,23 @@ async def collect(args: argparse.Namespace, report: dict[str, Any]) -> int:
     use_project_firmware_dir()
     extra_variants = set(args.allow_variant or [])
 
+    state = driver_check.CardDriverState(driver_check.UNKNOWN, [], "not asked (--skip-driver-check)")
     if not args.skip_driver_check:
         state = driver_check.read_state()
         report["windows_driver"] = jsonable(state)
         if state.kind not in (driver_check.WINUSB, driver_check.UNKNOWN):
             raise CardInfoError(driver_check.describe(state), EXIT_SETUP)
+    name = args.transport or driver_check.card_transport(state)
+    report["transport"] = name
+    if state.card is not None:
+        report["card"] = state.card.label
+        print(f"Card: {state.card.label}")
 
     try:
-        transport = await open_transport(args.transport)
+        transport = await open_transport(name)
     except (TransportInitError, usb1.USBError, ValueError) as error:
         raise CardInfoError(
-            f"Could not open {args.transport}: {error!r}\n"
+            f"Could not open {name}: {error!r}\n"
             "Check that the card uses WinUSB (leaudio-check-driver) and that no "
             "other program (another session, bumble-* tool) holds it.",
             EXIT_SETUP,
@@ -535,12 +541,13 @@ async def collect(args: argparse.Namespace, report: dict[str, Any]) -> int:
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Load firmware into the AX211 (RAM only) and report its LE Audio support."
+        description="Load firmware into the Intel card (RAM only) and report its LE Audio support."
     )
     parser.add_argument(
         "--transport",
-        default=CARD_TRANSPORT,
-        help=f"Bumble transport (default: {CARD_TRANSPORT})",
+        default=None,
+        help="Bumble transport (default: the present card's, e.g. usb:8087:0033; "
+        f"{cards.DEFAULT.transport} if Windows is not asked)",
     )
     parser.add_argument(
         "--no-load",

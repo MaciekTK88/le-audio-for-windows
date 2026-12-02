@@ -55,3 +55,22 @@ def test_pass_through_ignores_non_usb_sources():
         pass
     with bootloader_bulk_events(None):
         pass
+
+
+def test_summary_names_variant_and_firmware():
+    from bumble.drivers import intel
+
+    from leaudio.intel_card import summary
+
+    # What our AX211 reports in its bootloader (docs/FINDINGS.md, 2026-11-30).
+    info = {
+        intel.ValueType.CURRENT_MODE_OF_OPERATION: intel.ModeOfOperation.BOOTLOADER,
+        intel.ValueType.HARDWARE_INFO: intel.HardwareInfo(intel.HardwarePlatform.INTEL_37,
+                                                          intel.HardwareVariant.GARFIELD_PEAK),
+        intel.ValueType.CNVI: 0x1040,
+        intel.ValueType.CNVR: 0x0041,
+        intel.ValueType.SECURE_BOOT_ENGINE_TYPE: intel.SecureBootEngineType.ECDSA,
+    }
+    assert summary(info) == ("mode BOOTLOADER, platform 0x37, variant 0x19, firmware ibt-1040-0041, "
+                             "secure boot ECDSA")
+    assert summary({}) == "mode None, firmware unknown (no CNVI/CNVR)"

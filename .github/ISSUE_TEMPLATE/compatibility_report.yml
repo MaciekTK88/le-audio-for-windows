@@ -7,6 +7,11 @@ body:
       value: |
         Only one card and one pair of earbuds have been tested so far, so every
         report helps, including "works fine".
+
+        **Intel AX210 or BE200?** Support for them is experimental and untested.
+        Please say how far it got (Zadig step done in the setup guide, firmware
+        loaded, pairing, sound) and paste the tray log from the first start
+        (tray menu > Open log), even if it failed early.
   - type: input
     id: headphones
     attributes:
@@ -20,8 +25,8 @@ body:
       label: Bluetooth card
       options:
         - Intel AX211 (USB 8087:0033)
-        - Intel AX210 (USB 8087:0032)
-        - Intel BE200 (USB 8087:0036)
+        - Intel AX210 (USB 8087:0032, experimental)
+        - Intel BE200 (USB 8087:0036, experimental)
         - Other
     validations:
       required: true

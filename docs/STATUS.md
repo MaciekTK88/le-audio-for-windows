@@ -4,7 +4,9 @@ Last update: 2026-12-02
 
 ## Where we are
 
-**2026-12-02: releases are built by CI (task 16).** A pushed tag `v<version>` builds the installer on GitHub Actions (`.github/workflows/release.yml`) and creates a draft release with `SHA256SUMS.txt` and the CHANGELOG notes; the maintainer publishes it (`docs/INSTALL.md`, "For developers"). The bundled PyPI wheels are pinned by SHA-256 (`packaging/constraints.txt`) and installed offline. Not merged yet: PR MaciekTK88/le-audio-for-windows#1.
+**2026-12-02: releases are built by CI (task 16).** A pushed tag `v<version>` builds the installer on GitHub Actions (`.github/workflows/release.yml`) and creates a draft release with `SHA256SUMS.txt` and the CHANGELOG notes; the maintainer publishes it (`docs/INSTALL.md`, "For developers"). The bundled PyPI wheels are pinned by SHA-256 (`packaging/constraints.txt`) and installed offline. Merged (PR MaciekTK88/le-audio-for-windows#1).
+
+**2026-12-02: Intel AX210 and BE200 accepted, experimental and untested (task 17).** The app finds the present card from a fixed list (`cards.py`: AX211 8087:0033, AX210 8087:0032, BE200 8087:0036) and uses its USB ID; with none or two present it refuses. The AX211 path is unchanged (the user streamed with the PR on this PC's AX211). What a tester should check first: "Next step". Merged (PR MaciekTK88/le-audio-for-windows#2).
 
 **2026-12-01: prepared for GitHub** (`README.md`, Apache-2.0 `LICENSE`, `THIRD_PARTY_NOTICES.md`, fresh history; see `DECISIONS.md` and `CLAUDE.md`, "The repository is public").
 
@@ -36,6 +38,13 @@ Each stage should answer whether it is worth going further.
 4. **Audio from Windows.** Capture audio from Windows (e.g. VB-Cable), encode to LC3 and send it. Possibly an audio path in Rust or C.
 
 ## Next step
+
+- **Someone with an AX210 or BE200 (task 17), in this order:**
+  1. Setup guide step 1 names the card ("Intel AX210" / "Intel BE200") and the USB ID Zadig must show (`8087 0032` / `8087 0036`); Zadig shows that ID. `leaudio-check-driver` (from source) prints `Card: Intel ... (experimental, untested)`.
+  2. After Zadig: the tray log has `Intel card: mode BOOTLOADER, platform 0x37, variant 0x.., firmware ibt-....-...., secure boot ...` and the status gets past "Loading the Bluetooth card". Expected: AX210 variant 0x17 and `ibt-0041-0041`, BE200 variant 0x1C and `ibt-0291-0291`. "hardware variant not supported" or a hang there: report the line (from source, `leaudio-card-info --no-load` prints the same without loading).
+  3. `leaudio-card-info` (from source): `Result: PASS` (CIS central and the ISO commands).
+  4. Pairing from the tray, then sound on both earbuds; then *Low latency* for a few minutes: any dropouts, and `missed slots`/`unacked` in the log.
+  5. *Card mode* > *Windows Bluetooth* and back: Windows' Bluetooth works in between, and LE Audio plays again afterwards (our firmware reloads).
 
 - **On the card, after task 15 (the user):** first remove the old admin tasks (admin PowerShell: `Get-ScheduledTask -TaskPath '\AZ100\','\LE Audio for Windows\' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false`), quit the tray and start it again from the Start menu. Then:
   1. Earbuds in the case, tray "Waiting for ...": *Card mode > Windows Bluetooth* starts within about a second (before: nothing happened until an earbud came out; confirmed by the user on 2026-12-01 with the old code); from a checkout every switch shows a UAC prompt now. Same for *Pair new headphones*, *Bluetooth* off and *Quit*. Switch back to LE Audio (UAC again); both earbuds play.

@@ -1,4 +1,10 @@
-"""Loading firmware into the Intel AX211 with Bumble, plus a workaround for a Bumble bug.
+"""Loading firmware into the Intel card with Bumble, plus a workaround for a Bumble bug.
+
+Found and tested on the AX211. Nothing here depends on the card model: Linux
+btusb treats bulk data as events in bootloader mode for every Intel card of
+this generation (AX210, AX211, BE200 all use `btusb_recv_bulk_intel`), and
+Bumble's driver takes the firmware name from the card (ibt-<CNVI>-<CNVR>).
+On the AX210 and BE200 it is untested (docs/FINDINGS.md, 2026-12-02).
 
 The bug (Bumble c58b8f6, present since e44eaf2 on 2026-06-03): in bootloader
 mode the Intel card answers each Secure Send command with an HCI Command
@@ -48,6 +54,21 @@ def firmware_base_name(info: dict[intel.ValueType, Any]) -> str | None:
     # Bumble formats with upper-case hex; linux-firmware names are lower case.
     # Windows file names are case-insensitive, so both find the same file.
     return f"ibt-{cnvi:04x}-{cnvr:04x}"
+
+
+def summary(info: dict[intel.ValueType, Any]) -> str:
+    """One log line about the card: what a tester of a new card model needs
+    to see (and what decides whether Bumble can load its firmware)."""
+    mode = info.get(intel.ValueType.CURRENT_MODE_OF_OPERATION)
+    hardware = info.get(intel.ValueType.HARDWARE_INFO)
+    engine = info.get(intel.ValueType.SECURE_BOOT_ENGINE_TYPE)
+    parts = [f"mode {getattr(mode, 'name', mode)}"]
+    if hardware is not None:
+        parts.append(f"platform 0x{int(hardware.platform):02X}, variant 0x{int(hardware.variant):02X}")
+    parts.append(f"firmware {firmware_base_name(info) or 'unknown (no CNVI/CNVR)'}")
+    if engine is not None:
+        parts.append(f"secure boot {getattr(engine, 'name', engine)}")
+    return ", ".join(parts)
 
 
 def loading_problems(
@@ -154,6 +175,7 @@ class ReportingIntelDriver(intel.Driver):
     async def read_device_info(self) -> dict[intel.ValueType, Any]:
         info = await super().read_device_info()
         self.raw_info = dict(info)
+        logger.info("Intel card: %s", summary(info))
         hardware = info.get(intel.ValueType.HARDWARE_INFO)
         if (
             hardware is not None

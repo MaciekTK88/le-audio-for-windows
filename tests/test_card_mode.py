@@ -73,7 +73,7 @@ def test_setupapi_finds_the_card_and_its_two_kinds_of_driver():
     except card_mode.ModeError as error:
         pytest.skip(f"no card here: {error}")
     options = [card_mode.DriverOption(**o) for o in found["options"]]
-    assert found["instance_id"].upper().startswith(card_mode.CARD_PREFIX)
+    assert card_mode.cards.model_for_instance_id(found["instance_id"]) is not None
     assert card_mode.pick_option("windows", options).provider.startswith("Intel")
     if not any(o.provider.lower() == "libwdi" for o in options):
         pytest.skip("Zadig has not run on this PC: no WinUSB package yet")
@@ -233,7 +233,7 @@ async def test_the_tray_says_how_to_finish_a_half_done_switch(monkeypatch):
     monkeypatch.setattr(link, "open_transport", refused)
     monkeypatch.setattr(card_mode, "restart_pending", lambda: True)
     with pytest.raises(link.SetupError, match="Card mode > LE Audio again, or restart Windows"):
-        await link._open_card_transport(link.LinkOptions())
+        await link._open_card_transport("usb:8087:0033")
 
 
 def test_switching_to_le_audio_no_longer_asks_for_a_firmware_restart(monkeypatch, tmp_path):

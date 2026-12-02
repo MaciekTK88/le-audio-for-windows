@@ -31,7 +31,7 @@ import lc3
 
 from leaudio import earbuds_info, le_audio, link, unicast
 from leaudio.link import SETTINGS, SetupError, connect_bonded, load_members, parse_member  # noqa: F401
-from leaudio.paths import CARD_TRANSPORT, REPORTS_DIR
+from leaudio.paths import REPORTS_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -275,7 +275,8 @@ async def run(args: argparse.Namespace, report: dict[str, Any]) -> int:
 
 def add_link_arguments(parser: argparse.ArgumentParser) -> None:
     """Options shared by leaudio-tone and leaudio-play."""
-    parser.add_argument("--transport", default=CARD_TRANSPORT)
+    parser.add_argument("--transport", default=None,
+                        help="Bumble transport (default: the present card's, e.g. usb:8087:0033)")
     parser.add_argument("--setting", choices=sorted(SETTINGS), default="48_5",
                         help="BAP LC3 setting (default 48_5: 48 kHz, 7.5 ms, 117 B)")
     parser.add_argument("--context", choices=sorted(unicast.CONTEXTS), default="media")

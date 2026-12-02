@@ -4,8 +4,9 @@ EAH-AZ100.
 
 What you need
 - Windows 10 or 11 (tested on Windows 11), 64-bit.
-- An Intel AX211 Bluetooth card (USB ID 8087:0033). Other cards are not
-  supported yet.
+- An Intel AX211 Bluetooth card (USB ID 8087:0033). Experimental and
+  untested: Intel AX210 (8087:0032) and BE200 (8087:0036). Other cards are
+  not supported.
 - LE Audio headphones.
 
 How it works

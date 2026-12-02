@@ -10,8 +10,10 @@ A switch installs one of the driver packages Windows already has for the
 card (`pnputil /enum-devices ... /drivers` lists them) on that one device:
 the libwdi WinUSB package Zadig made, or Intel's newest Bluetooth package.
 This is Device Manager's "Let me pick from a list" (SetupAPI
-DiInstallDevice), limited to USB 8087:0033: the code refuses any other
-device and any package that is not one of those two kinds. Nothing is
+DiInstallDevice), limited to the one present card from `cards.KNOWN` (USB
+8087:0033 AX211; experimental: 8087:0032 AX210, 8087:0036 BE200): the code
+refuses when none or several of them are present, never touches any other
+device, and refuses any package that is not one of those two kinds. Nothing is
 written to the card. Both ways the card is disabled first and enabled
 after the install (`_switch_keeping_entries`): the paired devices keep
 their device entries, and if Windows refuses to stop its Bluetooth (a
@@ -45,12 +47,11 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
-from leaudio import acl, driver_check, earbuds_info
-from leaudio.paths import ADMIN_DIR, APP_DIR, CARD_PID, CARD_VID, PACKAGED, write_text_atomic
+from leaudio import acl, cards, driver_check, earbuds_info
+from leaudio.paths import ADMIN_DIR, APP_DIR, PACKAGED, write_text_atomic
 
 logger = logging.getLogger(__name__)
 
-CARD_PREFIX = f"USB\\VID_{CARD_VID:04X}&PID_{CARD_PID:04X}\\"
 MODES = {
     "le": "LE Audio headphones (this app)",
     "windows": "Windows Bluetooth (other Bluetooth devices)",
@@ -76,6 +77,10 @@ class SwitchBlocked(ModeError):
     """Windows refused to stop the card (someone uses it); nothing was changed."""
 
 
+class SeveralCards(ModeError):
+    """More than one known card is present: nothing is switched or opened."""
+
+
 BLOCKED_MESSAGES = {
     "le": "Windows is still using a Bluetooth device on the card, for example headphones playing "
           "audio. Stop the playback or disconnect that device in Windows' Bluetooth settings, then "
@@ -90,6 +95,8 @@ def current_mode(state: driver_check.CardDriverState | None = None) -> str | Non
     if state is None:
         try:
             service = card_service()
+        except SeveralCards:
+            return None
         except (OSError, ModeError):
             state = driver_check.read_state()  # slower: PowerShell
         else:
@@ -182,7 +189,8 @@ def _cfgmgr() -> Any:
 
 
 def _present_cards(api: Any, handle: Any) -> list[tuple[str, SP_DEVINFO_DATA]]:
-    """(instance id, devinfo) of every present USB 8087:0033 device in `handle`."""
+    """(instance id, devinfo) of every present device in `handle` that is one
+    of the known cards (cards.KNOWN). Every other device is left out here."""
     matches = []
     index = 0
     while True:
@@ -193,29 +201,62 @@ def _present_cards(api: Any, handle: Any) -> list[tuple[str, SP_DEVINFO_DATA]]:
         index += 1
         buffer = ctypes.create_unicode_buffer(512)
         if api.SetupDiGetDeviceInstanceIdW(handle, ctypes.byref(data), buffer, 512, None):
-            if buffer.value.upper().startswith(CARD_PREFIX):
+            if cards.model_for_instance_id(buffer.value) is not None:
                 matches.append((buffer.value, data))
+
+
+def _the_card(matches: list[tuple[str, SP_DEVINFO_DATA]]) -> tuple[str, cards.CardModel, SP_DEVINFO_DATA]:
+    """The one known card among `matches`; ModeError if there is none,
+    SeveralCards if there is more than one."""
+    try:
+        instance_id, model = cards.one_card(instance_id for instance_id, _ in matches)
+    except cards.SeveralCards as error:
+        raise SeveralCards(str(error)) from error
+    except cards.NoCard as error:
+        raise ModeError(str(error)) from error
+    data = next(data for found, data in matches if found == instance_id)
+    return instance_id, model, data
+
+
+def _present_devices(api: Any) -> Any:
+    handle = api.SetupDiGetClassDevsW(None, "USB", None, DIGCF_PRESENT | DIGCF_ALLCLASSES)
+    if handle in (None, INVALID_HANDLE_VALUE):
+        raise ModeError(f"SetupDiGetClassDevs failed ({ctypes.get_last_error()})")
+    return handle
+
+
+@dataclasses.dataclass(frozen=True)
+class PresentCard:
+    model: cards.CardModel
+    instance_id: str
+    service: str  # driver service ("WinUSB", "BTHUSB", ...), "" if it has none
+
+
+def present_card() -> PresentCard | None:
+    """The present card and its driver service, or None if no known card is
+    present. SeveralCards if more than one is. SetupAPI, no admin, no
+    process: cheap enough for the tray to poll."""
+    api = _setupapi()
+    handle = _present_devices(api)
+    try:
+        matches = _present_cards(api, handle)
+        if not matches:
+            return None
+        instance_id, model, data = _the_card(matches)
+        buffer = ctypes.create_unicode_buffer(256)
+        if not api.SetupDiGetDeviceRegistryPropertyW(handle, ctypes.byref(data), SPDRP_SERVICE, None,
+                                                     buffer, ctypes.sizeof(buffer), None):
+            return PresentCard(model, instance_id, "")  # present, no driver service (e.g. being removed)
+        return PresentCard(model, instance_id, buffer.value)
+    finally:
+        api.SetupDiDestroyDeviceInfoList(handle)
 
 
 def card_service() -> str | None:
     """The driver service of the present card ("WinUSB", "BTHUSB", ...), or
-    None if it is not present. SetupAPI, no admin, no process: cheap enough
-    for the tray to poll."""
-    api = _setupapi()
-    handle = api.SetupDiGetClassDevsW(None, "USB", None, DIGCF_PRESENT | DIGCF_ALLCLASSES)
-    if handle in (None, INVALID_HANDLE_VALUE):
-        raise ModeError(f"SetupDiGetClassDevs failed ({ctypes.get_last_error()})")
-    try:
-        cards = _present_cards(api, handle)
-        if not cards:
-            return None
-        buffer = ctypes.create_unicode_buffer(256)
-        if not api.SetupDiGetDeviceRegistryPropertyW(handle, ctypes.byref(cards[0][1]), SPDRP_SERVICE, None,
-                                                     buffer, ctypes.sizeof(buffer), None):
-            return ""  # present, no driver service (e.g. being removed)
-        return buffer.value
-    finally:
-        api.SetupDiDestroyDeviceInfoList(handle)
+    None if it is not present (present_card)."""
+    card = present_card()
+    return None if card is None else card.service
 
 
 def restart_pending() -> bool:
@@ -228,12 +269,12 @@ def restart_pending() -> bool:
         if handle in (None, INVALID_HANDLE_VALUE):
             return False
         try:
-            cards = _present_cards(api, handle)
-            if len(cards) != 1:
+            matches = _present_cards(api, handle)
+            if len(matches) != 1:
                 return False
             flags, problem = wintypes.ULONG(0), wintypes.ULONG(0)
             status = _cfgmgr().CM_Get_DevNode_Status(ctypes.byref(flags), ctypes.byref(problem),
-                                                     cards[0][1].DevInst, 0)
+                                                     matches[0][1].DevInst, 0)
             return status == CR_SUCCESS and bool(flags.value & DN_NEED_RESTART)
         finally:
             api.SetupDiDestroyDeviceInfoList(handle)
@@ -281,22 +322,22 @@ def read_inf_version_section(path: str) -> tuple[str | None, bool]:
 
 
 class _CardDevice:
-    """The one present 8087:0033 device and its compatible driver list."""
+    """The one present known card (cards.KNOWN) and its compatible driver
+    list. ModeError if none or several of them are present."""
 
     def __init__(self) -> None:
         self.api = _setupapi()
-        self.handle = self.api.SetupDiGetClassDevsW(None, "USB", None, DIGCF_PRESENT | DIGCF_ALLCLASSES)
-        if self.handle in (None, INVALID_HANDLE_VALUE):
-            raise ModeError(f"SetupDiGetClassDevs failed ({ctypes.get_last_error()})")
+        self.handle = _present_devices(self.api)
         self.data = SP_DEVINFO_DATA()
         self.instance_id = ""
+        self.model: cards.CardModel | None = None
         self.options: list[DriverOption] = []
         self._drivers: list[SP_DRVINFO_DATA_W] = []
-        matches = _present_cards(self.api, self.handle)
-        if len(matches) != 1:
+        try:
+            self.instance_id, self.model, self.data = _the_card(_present_cards(self.api, self.handle))
+        except ModeError:
             self.close()
-            raise ModeError(f"expected exactly one present {CARD_PREFIX[:-1]} device, found {len(matches)}")
-        self.instance_id, self.data = matches[0]
+            raise
         self._read_drivers()
 
     def _read_drivers(self) -> None:
@@ -442,7 +483,7 @@ def winusb_package_available() -> bool:
 def describe_options() -> dict[str, Any]:
     card = _CardDevice()
     try:
-        return {"instance_id": card.instance_id,
+        return {"instance_id": card.instance_id, "card": card.model.label if card.model else None,
                 "options": [dataclasses.asdict(o) for o in card.options]}
     finally:
         card.close()
@@ -653,7 +694,8 @@ def install_tasks() -> None:
         "  $a = New-ScheduledTaskAction -Execute $env:AZ_PY -Argument \"-m leaudio.card_mode switch $m\" "
         "-WorkingDirectory $env:AZ_DIR; "
         "  Register-ScheduledTask -TaskPath $env:AZ_PATH -TaskName $name -Action $a -Principal $p "
-        "-Settings $s -Description 'LE Audio for Windows: switch the Bluetooth card driver (USB 8087:0033 only)' "
+        "-Settings $s -Description "
+        "'LE Audio for Windows: switch the Bluetooth card driver (Intel AX211/AX210/BE200 only)' "
         "-Force | Out-Null }"
     )
     result = _powershell(script, AZ_PY=pythonw(), AZ_DIR=str(APP_DIR), AZ_PATH=TASK_PATH,
@@ -812,7 +854,9 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Mode: {MODES.get(mode or '', 'unknown (' + driver_check.read_state().kind + ')')}")
         print(f"Prompt-free switching: {'set up' if allowed and tasks_installed() else 'not set up'}"
               f"{'' if allowed else f' (not for this copy: {why})'}")
-        for option in describe_options()["options"]:
+        described = describe_options()
+        print(f"Card: {described['card']} ({described['instance_id']})")
+        for option in described["options"]:
             print(f"  {option['provider']:<18} {option['version']:<14} class={option['inf_class']} "
                   f"winusb={option['winusb']}  {option['inf_path']}")
         return

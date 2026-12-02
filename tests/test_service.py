@@ -297,7 +297,8 @@ def test_card_mode_and_driver_check_agree_on_windows_drivers(monkeypatch):
     for service_name in ("BTHUSB", "ibtusb"):
         monkeypatch.setattr(card_mode, "card_service", lambda s=service_name: s)
         assert card_mode.current_mode() == "windows"
-        device = driver_check.PnpDevice("id", None, None, None, True, service_name, None, None)
+        device = driver_check.PnpDevice(r"USB\VID_8087&PID_0033\5&0&0&1", None, None, None, True, service_name,
+                                        None, None)
         assert driver_check.classify([device]) == driver_check.WINDOWS_BT
 
 
