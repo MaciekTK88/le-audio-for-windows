@@ -7,6 +7,8 @@
 #   "## [X.Y.Z]" section. The maintainer checks it and publishes it by hand.
 # - workflow_dispatch (Actions tab, or `gh workflow run release.yml --ref <branch>`)
 #   builds the same two files and only uploads them as a workflow artifact.
+# - A pull request that changes how the installer is built does the same, so a
+#   wrong pin or hash shows up before a tag does.
 #
 # Same setup as tests.yml. No caches: each build fetches its inputs fresh, all
 # pinned: Bumble and liblc3 commits, Python, Tcl/Tk and Inno Setup by SHA-256
@@ -17,6 +19,16 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+      - pyproject.toml
+      - scripts/build_app.ps1
+      - scripts/pin_hashes.py
+      - scripts/pins.ps1
+      - scripts/release_notes.py
+      - scripts/setup.ps1
 
 permissions:
   contents: read
@@ -87,7 +99,7 @@ jobs:
         run: |
           $info = Get-Content -Raw 'build\app\LE Audio for Windows\python\leaudio-app.json' | ConvertFrom-Json
           $head = (git rev-parse HEAD).Trim()
-          # A tag's commit; GITHUB_SHA otherwise (dispatch: the branch's head).
+          # A tag's commit; GITHUB_SHA otherwise (dispatch: the branch's head; pull request: its merge commit).
           $expected = if ($env:GITHUB_REF_TYPE -eq 'tag') { (git rev-parse "$env:GITHUB_REF^{commit}").Trim() } else { $env:GITHUB_SHA }
           if ($head -ne $expected) { throw "Checked out $head, expected $expected" }
           # build_app.ps1 writes the short hash, with "+changes" if tracked files differ.
@@ -127,7 +139,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    # Tags only; a dispatch run stops at the artifact.
+    # Tags only; dispatch and pull request runs stop at the artifact.
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
