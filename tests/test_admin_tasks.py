@@ -96,7 +96,8 @@ def test_a_checkout_switches_with_a_uac_prompt(switch, monkeypatch, tmp_path):
     monkeypatch.setattr(card_mode, "tasks_installed", lambda: pytest.fail("tasks are not for a checkout"))
     assert card_mode.request("le").startswith("Switched")
     assert switch == [["uac", "switch", "le", "--for-sid", SOME_USER]]
-    assert (tmp_path / "state" / "reload-firmware").is_file()  # written by the user's side
+    # No firmware-restart request any more (it once left the card off the USB bus, 2026-12-02).
+    assert not (tmp_path / "state" / "reload-firmware").exists()
 
 
 def test_a_protected_install_uses_the_tasks_or_sets_them_up(switch, monkeypatch):

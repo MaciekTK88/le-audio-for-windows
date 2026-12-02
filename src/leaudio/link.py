@@ -22,7 +22,7 @@ from bumble.transport import open_transport
 from bumble.transport.common import TransportInitError
 
 from leaudio import card_mode, driver_check, earbuds_info, fetch_firmware, le_audio, unicast
-from leaudio.intel_card import make_driver, reboot_to_bootloader
+from leaudio.intel_card import make_driver
 from leaudio.paths import CARD_TRANSPORT, FIRMWARE_DIR, use_project_firmware_dir
 
 logger = logging.getLogger(__name__)
@@ -131,33 +131,28 @@ async def card(
     if not fetch_firmware.is_ready(FIRMWARE_DIR):
         raise SetupError("Intel's Bluetooth firmware is not downloaded yet: tray menu > Setup guide "
                          "(or leaudio-fetch-firmware)")
-    for attempt in range(3):
-        transport = await _open_card_transport(options, retry=attempt > 0)
-        async with transport:
-            identity = earbuds_info.load_identity(options.state_dir)
-            device = earbuds_info.make_device(transport, identity, options.state_dir)
-            for service in services or []:
-                device.add_service(service)
-            print("Loading firmware / resetting the card...")
-            await asyncio.wait_for(
-                device.host.reset(driver_factory=lambda h: make_driver(h, transport.source)), 120
-            )
-            if card_mode.RELOAD_FIRMWARE_FLAG.exists() and attempt == 0:
-                # Back from Windows Bluetooth mode: the card still runs the
-                # firmware Intel's driver loaded. Restart it into the
-                # bootloader so ours (the one everything was measured with) loads.
-                print("Restarting the card to load our firmware (after Windows Bluetooth mode)...")
-                await reboot_to_bootloader(device.host)
-                card_mode.RELOAD_FIRMWARE_FLAG.unlink(missing_ok=True)
-                continue
-            await asyncio.wait_for(device.power_on(), 30)
-            unicast.high_resolution_timers()
-            try:
-                yield transport, device
-            finally:
-                unicast.end_high_resolution_timers()
-            return
-    raise SetupError("The card did not come back after restarting it")
+    # Back from Windows Bluetooth mode the card still runs the firmware
+    # Intel's driver loaded, and we keep it: restarting the card into its
+    # bootloader to load ours failed once in six times on 2026-12-02 (the card
+    # stayed off the USB bus until Windows restarted). Bumble then only
+    # applies the DDC. After a PC start the card loads ours, as before.
+    card_mode.RELOAD_FIRMWARE_FLAG.unlink(missing_ok=True)  # left by older versions
+    transport = await _open_card_transport(options, retry=False)
+    async with transport:
+        identity = earbuds_info.load_identity(options.state_dir)
+        device = earbuds_info.make_device(transport, identity, options.state_dir)
+        for service in services or []:
+            device.add_service(service)
+        print("Loading firmware / resetting the card...")
+        await asyncio.wait_for(
+            device.host.reset(driver_factory=lambda h: make_driver(h, transport.source)), 120
+        )
+        await asyncio.wait_for(device.power_on(), 30)
+        unicast.high_resolution_timers()
+        try:
+            yield transport, device
+        finally:
+            unicast.end_high_resolution_timers()
 
 
 async def _open_card_transport(options: LinkOptions, retry: bool) -> Any:

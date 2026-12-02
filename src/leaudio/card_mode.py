@@ -62,9 +62,9 @@ OLD_TASK_PATHS = ("\\AZ100\\",)  # before the rename (2026-12-01); they ran az10
 TASK_NAMES = {"le": "Card mode LE Audio", "windows": "Card mode Windows Bluetooth"}
 RESULT_PATH = ADMIN_DIR / "card-mode.json"
 LOG_PATH = ADMIN_DIR / "card-mode.log"
-# Set (by the user's side, before it asks for LE Audio mode): link.card() then
-# restarts the card into its bootloader once, so our firmware replaces the
-# one Intel's driver loaded.
+# Written before 2026-12-02 ahead of LE Audio mode, to restart the card into
+# its bootloader (which once left it off the USB bus). Now link.card() only
+# deletes a leftover one.
 RELOAD_FIRMWARE_FLAG = earbuds_info.STATE_DIR / "reload-firmware"
 
 
@@ -728,15 +728,6 @@ def _read_result(since: float) -> dict[str, Any] | None:
         return None
 
 
-def mark_reload_firmware() -> None:
-    """Ask link.card() to restart the card into its bootloader once. The
-    user's side writes this, before it asks for LE Audio mode."""
-    try:
-        write_text_atomic(RELOAD_FIRMWARE_FLAG, "switched from Windows Bluetooth\n")
-    except OSError as error:
-        logger.warning("could not write %s: %r", RELOAD_FIRMWARE_FLAG, error)
-
-
 def request(mode: str, timeout: float = 45.0) -> str:
     """Switch the card to `mode` (from a normal, unelevated process).
 
@@ -749,8 +740,6 @@ def request(mode: str, timeout: float = 45.0) -> str:
         raise ModeError(f"unknown mode {mode!r}")
     if current_mode() == mode and not restart_pending():  # pending: a half-done switch, run it again
         return f"Already in {MODES[mode]} mode"
-    if mode == "le":
-        mark_reload_firmware()
     started = time.time()
     if is_admin():
         _switch_here(mode)

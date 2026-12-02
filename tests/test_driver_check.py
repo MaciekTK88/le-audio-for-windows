@@ -34,3 +34,37 @@ def test_missing_and_other():
     assert classify(parse_pnp_json("")) == driver_check.MISSING
     other = dict(INTEL, Service="libusbK")
     assert classify(parse_pnp_json(json.dumps([other]))) == driver_check.OTHER
+
+
+# The card's USB port after a failed restart into its bootloader (2026-12-02):
+# the card is gone, Windows shows a device that does not answer at that port.
+GHOST = dict(INTEL, Present=False, Status="Unknown", Service="WinUSB")
+FAILED_HERE = r"USB\VID_0000&PID_0002\5&3B72E4CF&0&14"
+FAILED_ELSEWHERE = r"USB\VID_0000&PID_0002\5&1111111&0&3"
+
+
+def test_a_card_that_stopped_answering_is_stuck_not_missing():
+    text = json.dumps({"Card": [GHOST], "Failed": [FAILED_HERE]})
+    devices, failed = driver_check.parse_state_json(text)
+    state = driver_check.CardDriverState(classify(devices, failed), devices)
+    assert state.kind == driver_check.STUCK
+    message = driver_check.describe(state)
+    assert "stopped responding" in message and "Restart Windows" in message
+    assert "BIOS" not in message
+
+
+def test_a_failed_device_on_another_port_is_not_the_card():
+    devices, failed = driver_check.parse_state_json(json.dumps({"Card": GHOST, "Failed": FAILED_ELSEWHERE}))
+    assert failed == [FAILED_ELSEWHERE]  # a single item arrives as a plain string
+    assert classify(devices, failed) == driver_check.MISSING
+
+
+def test_a_present_card_wins_over_a_failed_device():
+    devices, failed = driver_check.parse_state_json(json.dumps({"Card": [INTEL], "Failed": [FAILED_HERE]}))
+    assert classify(devices, failed) == driver_check.WINDOWS_BT
+
+
+def test_state_json_without_failed_devices_and_the_old_format():
+    assert driver_check.parse_state_json(json.dumps({"Card": [], "Failed": None})) == ([], [])
+    devices, failed = driver_check.parse_state_json(json.dumps([INTEL]))  # plain list, as before
+    assert len(devices) == 1 and failed == []

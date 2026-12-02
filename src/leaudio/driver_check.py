@@ -16,6 +16,10 @@ from leaudio.paths import CARD_PID, CARD_VID
 WINUSB = "winusb"  # card is ready for Bumble
 WINDOWS_BT = "windows-bluetooth"  # Intel driver, Windows Bluetooth stack owns it
 MISSING = "missing"  # no such device present
+STUCK = "stuck"  # on the card's USB port: a device that does not answer (Code 43)
+# Windows' stand-in for a USB device that did not answer its descriptor request
+# ("Unknown USB Device (Device Descriptor Request Failed)").
+FAILED_DEVICE_PREFIX = "USB\\VID_0000&PID_0002\\"
 OTHER = "other"  # some other driver (e.g. libusbK)
 UNKNOWN = "unknown"  # could not ask Windows
 
@@ -34,7 +38,9 @@ $items = @(Get-PnpDevice | Where-Object {{ $_.InstanceId -like 'USB\VID_{CARD_VI
     DriverVersion = (Get-PnpDeviceProperty -InstanceId $id -KeyName 'DEVPKEY_Device_DriverVersion').Data
   }}
 }})
-ConvertTo-Json -InputObject $items -Depth 3
+# Devices that did not answer (e.g. the card after a failed restart, 2026-12-02).
+$failed = @(Get-PnpDevice -PresentOnly | Where-Object {{ $_.InstanceId -like 'USB\VID_0000&PID_0002\*' }} | ForEach-Object {{ $_.InstanceId }})
+ConvertTo-Json -InputObject @{{ Card = $items; Failed = $failed }} -Depth 4
 """
 
 
@@ -61,9 +67,18 @@ class CardDriverState:
         return self.devices[0] if self.devices else None
 
 
-def classify(devices: list[PnpDevice]) -> str:
+def port_of(instance_id: str) -> str:
+    """The USB port part of an instance id (its last part, after the device's
+    VID/PID): the same for whatever device sits on that port."""
+    return instance_id.rsplit("\\", 1)[-1].upper()
+
+
+def classify(devices: list[PnpDevice], failed: list[str] | tuple[str, ...] = ()) -> str:
     present = [d for d in devices if d.present]
     if not present:
+        ports = {port_of(d.instance_id) for d in devices}  # where the card was seen before
+        if any(port_of(f) in ports for f in failed if f.upper().startswith(FAILED_DEVICE_PREFIX)):
+            return STUCK
         return MISSING
     service = (present[0].service or "").lower()
     if service == "winusb":
@@ -73,11 +88,26 @@ def classify(devices: list[PnpDevice]) -> str:
     return OTHER
 
 
+def parse_state_json(text: str) -> tuple[list[PnpDevice], list[str]]:
+    """(card entries, ids of present devices that did not answer) from _PS_SCRIPT."""
+    text = text.strip()
+    data = json.loads(text) if text else {}
+    if not (isinstance(data, dict) and "Card" in data):
+        return parse_items(data), []
+    failed = data.get("Failed") or []
+    if isinstance(failed, str):
+        failed = [failed]
+    return parse_items(data.get("Card")), [str(f) for f in failed]
+
+
 def parse_pnp_json(text: str) -> list[PnpDevice]:
     text = text.strip()
-    if not text:
+    return parse_items(json.loads(text)) if text else []
+
+
+def parse_items(data: object) -> list[PnpDevice]:
+    if not data:
         return []
-    data = json.loads(text)
     if isinstance(data, dict):  # a single object when there is one item
         data = [data]
     devices = [
@@ -112,13 +142,23 @@ def read_state() -> CardDriverState:
             # terminal window (seen 2026-11-30).
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        devices = parse_pnp_json(result.stdout)
+        devices, failed = parse_state_json(result.stdout)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
         return CardDriverState(UNKNOWN, [], str(error))
-    return CardDriverState(classify(devices), devices)
+    return CardDriverState(classify(devices, failed), devices)
+
+
+STUCK_MESSAGE = (
+    "The Bluetooth card stopped responding (Windows shows it as \"Unknown USB Device "
+    "(Device Descriptor Request Failed)\"). Restart Windows to wake it up. If it is still "
+    "missing after that, shut down, switch the PC off at the power supply for 30 seconds "
+    "and start it again. Nothing on the card is damaged: its firmware is only in memory."
+)
 
 
 def describe(state: CardDriverState) -> str:
+    if state.kind == STUCK:
+        return STUCK_MESSAGE
     device = state.device
     lines = []
     if device is not None:

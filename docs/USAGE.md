@@ -102,6 +102,7 @@ that shows up is used.
 | (blue) "Turn off Audio enhancements ... they add reverb" | Section 1, step 4 |
 | ... runs at 44100 Hz, the stream needs 48000 Hz | Section 1, step 2, *Advanced* |
 | (purple, not red) Windows Bluetooth mode | Tray > *Card mode* > *LE Audio* (also after Windows Update put Intel's driver back) |
+| The Bluetooth card stopped responding ... | Restart Windows. Still missing: shut down, switch the PC off at the power supply for 30 s. Or Device Manager > *Universal Serial Bus controllers* > *Unknown USB Device (Device Descriptor Request Failed)* > Uninstall device, then *Action > Scan for hardware changes* |
 | The switch to LE Audio is not finished ... | Tray > *Card mode* > *LE Audio* again, or restart Windows |
 | Could not switch ... Windows is still using a Bluetooth device ... | Stop the audio playing on Bluetooth headphones or disconnect them in Windows' Bluetooth settings, then switch again |
 | Could not open usb:8087:0033 ... | Another tool uses the card; close it |

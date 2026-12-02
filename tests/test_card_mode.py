@@ -234,3 +234,21 @@ async def test_the_tray_says_how_to_finish_a_half_done_switch(monkeypatch):
     monkeypatch.setattr(card_mode, "restart_pending", lambda: True)
     with pytest.raises(link.SetupError, match="Card mode > LE Audio again, or restart Windows"):
         await link._open_card_transport(link.LinkOptions(), retry=False)
+
+
+def test_switching_to_le_audio_no_longer_asks_for_a_firmware_restart(monkeypatch, tmp_path):
+    """Restarting the card into its bootloader after Windows Bluetooth mode
+    once left it off the USB bus (2026-12-02); the card keeps Intel's firmware."""
+    modes = iter(["windows", "le"])
+    monkeypatch.setattr(card_mode, "current_mode", lambda state=None: next(modes))
+    monkeypatch.setattr(card_mode, "restart_pending", lambda: False)
+    monkeypatch.setattr(card_mode, "is_admin", lambda: False)
+    monkeypatch.setattr(card_mode, "tasks_allowed", lambda: (False, "a developer checkout"))
+    monkeypatch.setattr(card_mode.acl, "current_user_sid", lambda: "S-1-5-21-1-2-3-1001")
+    monkeypatch.setattr(card_mode, "run_elevated", lambda args: None)
+    monkeypatch.setattr(card_mode.time, "sleep", lambda s: None)
+    monkeypatch.setattr(card_mode, "RESULT_PATH", tmp_path / "card-mode.json")
+    flag = tmp_path / "reload-firmware"
+    monkeypatch.setattr(card_mode, "RELOAD_FIRMWARE_FLAG", flag)
+    assert card_mode.request("le").startswith("Switched")
+    assert not flag.exists()
