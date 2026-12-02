@@ -318,3 +318,51 @@ def test_the_tray_log_hides_most_of_each_bluetooth_address():
                                    ("AA:BB:CC:DD:EE:01/P",), sys.exc_info())
     text = formatter.format(record)
     assert "AA:BB" not in text and "XX:XX:XX:XX:EE:01/P" in text and "XX:XX:XX:XX:EE:02" in text
+
+
+def test_left_click_shows_the_status_and_never_turns_bluetooth_off(monkeypatch, tmp_path):
+    """2026-12-02: the left click turned our Bluetooth off in LE Audio mode, and
+    one click right after a card switch stopped the stream. Now it shows the
+    status; only the menu's Bluetooth item turns it on or off."""
+    import pystray
+
+    from leaudio import earbuds_info
+
+    events = []
+    services = []
+
+    class RecordingService(service.Service):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            services.append(self)
+
+        def set_bluetooth(self, on):
+            events.append(("bluetooth", on))
+
+    def run(icon, setup=None):
+        icon.menu(icon)  # left click in LE Audio mode
+        services[0].mode = "windows"
+        icon.menu(icon)  # left click in Windows Bluetooth mode
+        services[0].mode = "le"
+        next(item for item in icon.menu.items if item.text == "Bluetooth")(icon)  # the menu item
+
+    monkeypatch.setattr(tray, "Service", RecordingService)
+    monkeypatch.setattr(pystray.Icon, "run", run)
+    monkeypatch.setattr(pystray.Icon, "notify", lambda icon, message, title=None: events.append(("notify", title)))
+    monkeypatch.setattr(pystray.Icon, "remove_notification", lambda icon: None)
+    monkeypatch.setattr(tray.os, "startfile", lambda target: events.append(("open", target)))
+    monkeypatch.setattr(tray, "single_instance", lambda: object())
+    monkeypatch.setattr(tray, "setup_logging", lambda: None)
+    monkeypatch.setattr(earbuds_info, "STATE_DIR", tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    tray.main()
+    assert events == [("notify", "LE Audio for Windows"), ("open", "ms-settings:bluetooth"), ("bluetooth", False)]
+
+
+def test_bluetooth_on_off_is_logged(tmp_path, caplog):
+    svc = service.Service(service.Config(bluetooth_on=True), state_dir=tmp_path)
+    with caplog.at_level("INFO", logger="leaudio.service"):
+        svc._do_bluetooth(False)
+        svc._do_bluetooth(False)  # no change: no second line
+    assert [r.getMessage() for r in caplog.records if "Bluetooth turned" in r.getMessage()] == [
+        "Bluetooth turned off from the tray menu"]

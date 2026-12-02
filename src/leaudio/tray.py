@@ -250,12 +250,22 @@ def main(argv: list[str] | None = None) -> None:
     def windows_mode(_item: Any = None) -> bool:
         return service.mode == "windows"
 
-    def primary(_icon: Any, _item: Any) -> None:
-        """Left click: our Bluetooth on/off, or Windows' settings in Windows mode."""
-        if windows_mode():
-            os.startfile("ms-settings:bluetooth")  # noqa: S606
-        else:
-            service.set_bluetooth(not config.bluetooth_on)
+    def toggle_bluetooth(_icon: Any, _item: Any) -> None:
+        service.set_bluetooth(not config.bluetooth_on)
+
+    def open_windows_bluetooth(_icon: Any, _item: Any) -> None:
+        os.startfile("ms-settings:bluetooth")  # noqa: S606
+
+    def show_status(tray_icon: Any, _item: Any) -> None:
+        """Left click in LE Audio mode: say what the app is doing. Harmless on
+        purpose: the left click used to turn our Bluetooth on/off, and one
+        click right after a card switch stopped the stream (2026-12-02). The
+        on/off switch is the menu's Bluetooth item."""
+        try:
+            tray_icon.remove_notification()
+            tray_icon.notify(service.status.text, "LE Audio for Windows")
+        except Exception:  # noqa: BLE001 - a notification is not worth an error
+            logger.exception("could not show the status notification")
 
     def confirm_forget(entry: Any) -> None:
         def ask() -> None:
@@ -279,10 +289,12 @@ def main(argv: list[str] | None = None) -> None:
     icon.menu = pystray.Menu(
         pystray.MenuItem(lambda _item: service.status.text, None, enabled=False),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("Bluetooth", primary, checked=lambda _item: config.bluetooth_on,
-                         default=lambda _item: not windows_mode(),
+        # The left click (the default item, hidden): the status in LE Audio
+        # mode, Windows' Bluetooth settings in Windows mode. Never an on/off.
+        pystray.MenuItem("Show status", show_status, default=lambda _item: not windows_mode(), visible=False),
+        pystray.MenuItem("Bluetooth", toggle_bluetooth, checked=lambda _item: config.bluetooth_on,
                          visible=lambda _item: not windows_mode()),
-        pystray.MenuItem("Open Windows Bluetooth settings", primary,
+        pystray.MenuItem("Open Windows Bluetooth settings", open_windows_bluetooth,
                          default=windows_mode, visible=windows_mode),
         pystray.MenuItem("Pair new headphones...", lambda _i, _m: pair_window.open_window(service),
                          visible=lambda _item: not windows_mode()),

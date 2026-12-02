@@ -112,9 +112,10 @@ that shows up is used.
 The card can serve either our LE Audio stack or Windows' own Bluetooth, one
 at a time. Tray menu > **Card mode**:
 
-- **LE Audio headphones (this app)**: what everything above describes. The tray icon's
-  **Bluetooth** item (or a left click on the icon) turns our Bluetooth on or
-  off; off lets go of the card, so the earbuds are free for your phone.
+- **LE Audio headphones (this app)**: what everything above describes. The tray
+  menu's **Bluetooth** item turns our Bluetooth on or off; off lets go of the
+  card, so the earbuds are free for your phone. A left click on the icon shows
+  what the app is doing (a notification); it never turns anything off.
 - **Windows Bluetooth (other Bluetooth devices)**: the card goes back to
   Intel's driver. Windows' Bluetooth icon, toggle and settings come back;
   Bluetooth Classic headphones connect as usual (AAC, microphone), and so do

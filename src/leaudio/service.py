@@ -234,6 +234,8 @@ class Service:
                 self._session_stop.set()  # the next stream uses the new mode
 
     def _do_bluetooth(self, on: bool) -> None:
+        if on != self.config.bluetooth_on:
+            logger.info("Bluetooth turned %s from the tray menu", "on" if on else "off")
         self.config.bluetooth_on = on
         self._save()
         self._release()
@@ -309,7 +311,7 @@ class Service:
                 await self._pause(10)  # notices a switch made elsewhere, e.g. Windows Update
                 continue
             if not self.config.bluetooth_on:
-                self._set("off", "Bluetooth off (click the icon to turn it on)")
+                self._set("off", "Bluetooth off (tray menu > Bluetooth to turn it on)")
                 await self._pause(60)
                 continue
             try:
