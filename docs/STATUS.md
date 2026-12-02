@@ -1,8 +1,10 @@
 # Status
 
-Last update: 2026-12-01
+Last update: 2026-12-02
 
 ## Where we are
+
+**2026-12-02: releases are built by CI (task 16).** A pushed tag `v<version>` builds the installer on GitHub Actions (`.github/workflows/release.yml`) and creates a draft release with `SHA256SUMS.txt` and the CHANGELOG notes; the maintainer publishes it (`docs/INSTALL.md`, "For developers"). The bundled PyPI wheels are pinned by SHA-256 (`packaging/constraints.txt`) and installed offline. Not merged yet: PR MaciekTK88/le-audio-for-windows#1.
 
 **2026-12-01: prepared for GitHub** (`README.md`, Apache-2.0 `LICENSE`, `THIRD_PARTY_NOTICES.md`, fresh history; see `DECISIONS.md` and `CLAUDE.md`, "The repository is public").
 

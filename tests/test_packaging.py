@@ -180,3 +180,53 @@ def test_installer_calls_uninstall_only_functions_only_while_uninstalling():
         elif section != "[code]" and not stripped.startswith(";"):
             assert "UninstallSilent" not in line, f"{section}: {stripped}"
     assert "procedure CurUninstallStepChanged" in script and "-m leaudio.uninstall" in script
+
+
+REPO = Path(__file__).resolve().parents[1]  # this checkout, whichever one .venv's leaudio is from
+
+
+def load_script(name):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_release_notes_come_from_the_versions_changelog_section():
+    notes = load_script("release_notes")
+    text = "\n".join([
+        "# Changelog", "", "## [Unreleased]", "", "- later", "",
+        "## [1.2.0] - 2027-01-01", "", "### Added", "", "- new [docs](https://example.org)", "",
+        "## [1.1.0] - 2026-12-24", "", "- older", "",
+        "[1.2.0]: https://example.org/v1.2.0", "[1.1.0]: https://example.org/v1.1.0", "",
+    ])
+    assert notes.section(text, "1.2.0") == "### Added\n\n- new [docs](https://example.org)\n"
+    assert notes.section(text, "1.1.0") == "- older\n"  # without the link definitions
+    for missing in ("1.2", "1.3.0"):
+        try:
+            notes.section(text, missing)
+        except LookupError:
+            continue
+        raise AssertionError(f"found a section for {missing}")
+
+
+def test_changelog_has_notes_for_the_current_version():
+    """The release workflow takes the release notes from here; a version bump
+    without a CHANGELOG section would fail only once the tag is pushed."""
+    import tomllib
+    version = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    notes = load_script("release_notes").section((REPO / "CHANGELOG.md").read_text(encoding="utf-8"), version)
+    assert "### " in notes
+
+
+def test_every_build_pin_has_one_hash():
+    """scripts/build_app.ps1 downloads these with `pip download --require-hashes`."""
+    import re
+    text = (REPO / "packaging" / "constraints.txt").read_text(encoding="utf-8")
+    entries = re.split(r"\n(?=[^\s#])", "\n".join(l for l in text.splitlines() if not l.startswith("#")).strip())
+    names = []
+    for entry in entries:
+        assert re.fullmatch(r"[A-Za-z0-9_.\-]+==\S+ \\\n    --hash=sha256:[0-9a-f]{64}", entry), entry
+        names.append(re.sub(r"[-_.]+", "-", entry.split("==")[0]).lower())
+    assert len(names) == len(set(names)) > 20

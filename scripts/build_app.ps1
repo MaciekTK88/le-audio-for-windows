@@ -7,8 +7,9 @@
 # Needs the developer environment first (scripts\setup.ps1: .venv, third_party\bumble and
 # third_party\liblc3 at the pinned commits, MinGW gcc for liblc3). No admin rights; does
 # not touch the Bluetooth card. Downloads (pinned, SHA-256 checked, in build\cache):
-# Python's embeddable zip and tcltk.msi from python.org, the packages in
-# packaging\constraints.txt from PyPI, Inno Setup (portable, into third_party\innosetup).
+# Python's embeddable zip and tcltk.msi from python.org, the wheels in
+# packaging\constraints.txt from PyPI (hashes there, into build\wheels\pypi), Inno Setup
+# (portable, into third_party\innosetup).
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\build_app.ps1 [-NoInstaller]
 
@@ -130,25 +131,41 @@ foreach ($dir in Get-ChildItem (Join-Path $TclTk 'tcl') -Directory) {  # tcl8, t
 Remove-Item -Recurse -Force (Join-Path $Runtime 'tcl\nmake') -ErrorAction SilentlyContinue
 
 # --- 3. Packages ------------------------------------------------------------------------
-Step 'Installing packages into python\Lib\site-packages'
+Step 'Downloading the pinned wheels (SHA-256 checked), installing into python\Lib\site-packages'
+# Hash-checking mode: each file must match its --hash in constraints.txt (the
+# Windows wheel scripts\pin_hashes.py recorded), or the download fails.
+$Pypi = Join-Path $Wheels 'pypi'
+if (Test-Path $Pypi) { Remove-Item -Recurse -Force $Pypi }
+Invoke-Native 'pip download --require-hashes' {
+    & $VenvPython -m pip download --quiet --disable-pip-version-check --require-hashes --no-deps --only-binary=:all: `
+        --dest $Pypi --requirement $Constraints
+}
+# Offline, from those files and our own wheels only: a dependency missing from
+# constraints.txt fails here instead of coming from PyPI unchecked. (Hashes in a
+# --constraint file would demand hashes for our own wheels too, which are not
+# reproducible.)
 $localWheels = (Get-ChildItem $Local -Filter '*.whl').FullName
 Invoke-Native 'pip install --target' {
     & $VenvPython -m pip install --quiet --disable-pip-version-check --no-compile --only-binary=:all: `
-        --target $Site --constraint $Constraints --find-links $Local @localWheels
+        --no-index --find-links $Pypi --find-links $Local --target $Site @localWheels
 }
 Remove-Item -Recurse -Force (Join-Path $Site 'bin') -ErrorAction SilentlyContinue  # launchers for .venv's Python
-# Every installed distribution must be pinned (or one we built).
+# Every installed distribution must be pinned (or one we built), and every pin installed.
 $pinned = @{}
 foreach ($line in Get-Content $Constraints) {
     if ($line -match '^([A-Za-z0-9_.\-]+)==') { $pinned[($Matches[1] -replace '[-_.]+', '-').ToLower()] = $true }
 }
 foreach ($name in 'bumble', 'lc3py', 'le-audio-for-windows') { $pinned[$name] = $true }
+$installed = @{}
 $unpinned = @()
 foreach ($dist in Get-ChildItem $Site -Directory -Filter '*.dist-info') {
     $name = (($dist.Name -replace '-[^-]+\.dist-info$', '') -replace '[-_.]+', '-').ToLower()
+    $installed[$name] = $true
     if (-not $pinned.ContainsKey($name)) { $unpinned += $dist.Name }
 }
 if ($unpinned) { throw "Not pinned in packaging\constraints.txt: $($unpinned -join ', ')" }
+$unused = @($pinned.Keys | Where-Object { -not $installed.ContainsKey($_) } | Sort-Object)
+if ($unused) { throw "Pinned in packaging\constraints.txt but not installed (remove them): $($unused -join ', ')" }
 
 # --- 4. App files ------------------------------------------------------------------------
 Step 'App files, build info, precompiled bytecode'
