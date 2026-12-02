@@ -20,6 +20,10 @@ headphones) in a few seconds, and back again.
 ## Install
 
 1. Run `LE-Audio-for-Windows-<version>-setup.exe`.
+   - To check the download (optional): releases built by GitHub Actions also
+     have `SHA256SUMS.txt`. In PowerShell,
+     `Get-FileHash .\LE-Audio-for-Windows-<version>-setup.exe` must show the
+     same hash (upper case there, lower case in the file).
    - The installer is not code-signed, so Windows SmartScreen may say
      "Windows protected your PC": click **More info > Run anyway**.
    - Windows asks for admin rights: the app goes to
@@ -161,6 +165,34 @@ What other tools left behind, if you want it gone too (all need admin rights):
 
 ## For developers: building the installer
 
+**Releases are built by CI**, not on a developer's PC:
+`.github/workflows/release.yml` runs `scripts\setup.ps1`, the tests and
+`scripts\build_app.ps1` (below) on GitHub's `windows-latest` runner. To make
+a release:
+
+1. Set `version` in `pyproject.toml` and add a `## [<version>]` section to
+   `CHANGELOG.md` (a test checks that it is there). Merge to `main`.
+2. Tag that commit and push the tag:
+   ```powershell
+   git tag v<version>
+   git push origin v<version>
+   ```
+3. The workflow builds `LE-Audio-for-Windows-<version>-setup.exe` and
+   `SHA256SUMS.txt`, checks that the bundle's `leaudio-app.json` records the
+   tag's commit, and creates a **draft** release with both files and the
+   `CHANGELOG.md` section as its notes (0.x versions are marked as
+   pre-releases). A tag that does not match `pyproject.toml` fails the build.
+4. Check the draft (download, compare with `SHA256SUMS.txt`, install), then
+   publish it on GitHub.
+
+A build without a release: *Actions > Release > Run workflow* (or
+`gh workflow run release.yml --ref <branch>`); the installer and
+`SHA256SUMS.txt` are the run's artifact (`gh run download <run id>`). Pull
+requests that change the build (the workflow, `packaging\`, `pyproject.toml`,
+the build and setup scripts) are built the same way.
+
+### Building it yourself
+
 Prerequisites: the developer environment (`scripts\setup.ps1`: `.venv` with
 Python 3.13, `third_party\bumble` and `third_party\liblc3` at the pinned
 commits, MinGW-w64 `gcc` on PATH for liblc3). Then, from the repository root:
@@ -184,10 +216,12 @@ No admin rights; it does not touch the card. Output:
 3. Unpacks Python's embeddable zip and extracts `tcltk.msi`
    (`msiexec /a`, no admin) into `python\`; checks the PSF signatures.
    `python313._pth` lists `Lib` and `Lib\site-packages` and no `import site`.
-4. Installs the packages into `python\Lib\site-packages` with pip
-   `--target`, versions from `packaging\constraints.txt`, wheels only; fails
-   if anything unpinned gets in. numpy is not in the app (only
-   `leaudio-latency` needs it: the `tools` extra).
+4. Downloads the wheels in `packaging\constraints.txt` from PyPI with
+   `pip download --require-hashes` into `build\wheels\pypi` (each must match
+   its SHA-256 there), then installs them and our own wheels **offline**
+   (`--no-index`) into `python\Lib\site-packages` with pip `--target`; fails
+   if anything unpinned gets in or a pinned package is not installed. numpy
+   is not in the app (only `leaudio-latency` needs it: the `tools` extra).
 5. Writes `python\leaudio-app.json` (version, commit, pins), which makes
    `leaudio.paths` treat the folder as the packaged app; copies the icon and
    these docs; precompiles all bytecode (the app's Python never writes any).
@@ -196,10 +230,16 @@ No admin rights; it does not touch the card. Output:
 7. Installs Inno Setup into `third_party\innosetup` (portable mode, pinned
    and signature-checked) if missing and compiles `packaging\installer.iss`.
 
-Downloads are pinned with SHA-256 in `scripts\pins.ps1` and cached in
-`build\cache`. To move to a newer Python, Bumble or package version: change
-the pin, rebuild `.venv` with `scripts\setup.ps1`, run the tests, then update
-`pins.ps1` / `constraints.txt`.
+Downloads are pinned with SHA-256 in `scripts\pins.ps1` (cached in
+`build\cache`) and `packaging\constraints.txt`. To move to a newer Python,
+Bumble or package version: change the pin, rebuild `.venv` with
+`scripts\setup.ps1`, run the tests, then update `pins.ps1` /
+`constraints.txt`. After changing `constraints.txt` (or the Python minor
+version), write its hashes again: `.venv\Scripts\python scripts\pin_hashes.py`
+downloads the Windows wheel of each pin for the bundle's Python and records
+its SHA-256 (it does not run anything from them). The hashes in the file are
+the reviewable part: compare a changed one with the digest PyPI shows for that
+file.
 
 To try a build without touching your real pairing keys, set
 `LEAUDIO_DATA_DIR` to an empty folder before starting it (and quit the

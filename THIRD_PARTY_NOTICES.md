@@ -3,7 +3,7 @@
 LE Audio for Windows itself is licensed under the Apache License 2.0
 ([LICENSE](LICENSE)). It is built on the software below. When you run it from
 source, `scripts/setup.ps1` installs these packages into `.venv`. The Windows
-installer (`scripts/build_app.ps1`) bundles the same packages (except numpy;
+installer (`scripts/build_app.ps1`) bundles the same packages (except numpy and colorama;
 exact versions in `packaging/constraints.txt`), plus Python itself. Each package's own license file is installed next to it (in its
 `*.dist-info` folder).
 
@@ -26,7 +26,7 @@ commits (see `scripts/setup.ps1`).
 | lc3py (liblc3) | 1.1.3 | Apache-2.0 | https://github.com/google/liblc3 |
 | cffi | 2.1.1 | MIT-0 | https://github.com/python-cffi/cffi |
 | click | 8.5.1 | BSD-3-Clause | https://github.com/pallets/click |
-| colorama | 0.4.6 | BSD-3-Clause | https://github.com/tartley/colorama |
+| colorama (only for the tests; not in the installer) | 0.4.6 | BSD-3-Clause | https://github.com/tartley/colorama |
 | comtypes | 1.5.0 | MIT | https://github.com/enthought/comtypes |
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography |
 | importlib_resources | 7.1.0 | Apache-2.0 | https://github.com/python/importlib_resources |
