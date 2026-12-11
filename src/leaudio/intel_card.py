@@ -21,7 +21,6 @@ is, and turn off ACL poll-sync deferral (nothing to order in the bootloader).
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 from collections.abc import Iterator
@@ -196,18 +195,9 @@ class ReportingIntelDriver(intel.Driver):
 async def make_driver(
     host: Host, source: Any, extra_variants: set[int] | None = None
 ) -> ReportingIntelDriver:
-    """Driver factory for `Host.reset(driver_factory=...)`."""
+    """Driver factory for `Host.reset(driver_factory=...)`.
+
+    (Restarting the card into its bootloader to replace a running firmware
+    was removed on 2026-12-06: unused since it once left the card off the
+    USB bus, 2026-12-02. `bumble-intel-util bootloader` does it by hand.)"""
     return ReportingIntelDriver(host, extra_variants, source)
-
-
-async def reboot_to_bootloader(host: Host) -> None:
-    """Restart the card into its bootloader (RAM only), like
-    `bumble-intel-util bootloader`. The next `Host.reset` with `make_driver`
-    then loads our firmware instead of keeping the one that is running, e.g.
-    Intel's Windows firmware after a stint in Windows Bluetooth mode."""
-    host.send_hci_packet(
-        intel.HCI_Intel_Reset_Command(
-            reset_type=0x01, patch_enable=0x01, ddc_reload=0x01, boot_option=0x00, boot_address=0
-        )
-    )
-    await asyncio.sleep(0.5)

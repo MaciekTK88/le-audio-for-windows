@@ -78,8 +78,16 @@ async def test_waits_for_both_then_streams_with_the_one_that_came(monkeypatch):
     attempts = []
 
     class FakeConnection:
+        EVENT_DISCONNECTION = "disconnection"
+
         def __init__(self, handle):
             self.handle = handle
+
+        def on(self, event, handler):  # the service notes why a link ends
+            pass
+
+        def remove_listener(self, event, handler):
+            pass
 
     device = types.SimpleNamespace(connections={})
 
@@ -177,6 +185,14 @@ async def test_changing_the_audio_mode_restarts_the_stream(tmp_path):
     svc._do_audio_mode("stable")
     assert svc.config.audio_mode == "stable" and svc._session_stop.is_set()
     assert service.Config.load(tmp_path).audio_mode == "stable"
+
+
+def test_the_log_says_why_a_stream_ended():
+    """Every end that was not Quit used to be logged as "earbud left"."""
+    assert service.end_reason(True, True, True) == "quit"
+    assert service.end_reason(False, True, True) == "earbud left"
+    assert service.end_reason(False, False, True).startswith("a request from the tray")
+    assert service.end_reason(False, False, False) == "error or end of the stream"
 
 
 def test_saved_headphones_menu_builds_with_pystray():

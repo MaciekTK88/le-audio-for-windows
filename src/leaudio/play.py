@@ -51,14 +51,18 @@ async def stream_live(
     setting = session.parameters.setting
     rate = setting.sampling_frequency_hz
     frame_ms = setting.frame_duration_us / 1000
+    # The reader's frames may come at a higher rate than the LC3 stream's
+    # (48 kHz from Windows for headphones that take 16-32 kHz): liblc3
+    # downsamples them itself. Its frame size says which rate it is.
+    pcm_rate = reader.frame * 1_000_000 // setting.frame_duration_us
     gain = 10 ** (args.gain_db / 20)
     earbuds = session.earbuds
     stall_timeout = 4 * setting.frame_duration_us / 1_000_000
-    pacers = [unicast.CisPacer(e.cis_link, args.depth, stall_timeout) for e in earbuds]
     grace_ms = getattr(args, "cis_grace_ms", 0.0)
-    group = unicast.CigPacer(pacers, stall_timeout, grace_ms / 1000 if grace_ms else None)
     # One LC3 encoder per channel; a stereo headset's SDU carries two frames.
-    encoders = [[lc3.Encoder(setting.frame_duration_us, rate, 1) for _ in e.sides] for e in earbuds]
+    encoders = [[lc3.Encoder(setting.frame_duration_us, rate, 1,
+                             input_sample_rate_hz=pcm_rate if pcm_rate != rate else None)
+                 for _ in e.sides] for e in earbuds]
     sides = [e.sides for e in earbuds]
     started = time.perf_counter()
     deadline = started + args.seconds if args.seconds else None
@@ -66,20 +70,9 @@ async def stream_live(
     report["periods"] = periods  # filled as we go, kept if stopped with Ctrl+C
     send_times: list[float] = []
     background: set[asyncio.Future[Any]] = set()
-    report["realtime"] = unicast.realtime_hints()
-    tracer = (trace.CompletionTracer(session.transport, pacers)
-              if getattr(args, "trace", False) else None)
-
     keep_periods = getattr(args, "keep_periods", None)
     # A lone earbud of a set (the other is in the case) gets both channels mixed.
     mono = len(earbuds) == 1 and earbuds[0].sides != ["left", "right"]
-    sync = SyncWatch(session, frame_ms) if len(earbuds) == 2 else None
-    if sync is not None:
-        sync_task = asyncio.ensure_future(sync.run())
-        background.add(sync_task)
-    next_stats = started + args.stats_every
-    period_start = started
-    late_done = [0 for _ in pacers]
     # An earbud put back into its case drops its CIS about a second before its
     # ACL link; sending on meanwhile only made Bumble warn every 30 ms ("no ISO
     # link for connection handle"), so the stream ends with the first CIS gone.
@@ -91,16 +84,45 @@ async def stream_live(
             logger.info("CIS to the %s earbud gone (reason 0x%02x): ending the stream", side, reason)
         return on_disconnection
 
-    watched = [(e.cis_link, cis_lost(e.side)) for e in earbuds if e.cis_link is not None]
-    for link, handler in watched:
-        link.on(link.EVENT_DISCONNECTION, handler)
+    # Everything below is undone in `finally`, however far the set-up got:
+    # the realtime hints (HIGH priority, frozen GC) and the listeners on
+    # Bumble's ISO queue and CISes, which outlive the stream in the tray.
+    pacers: list[unicast.CisPacer] = []
+    group: unicast.CigPacer | None = None
+    tracer: trace.CompletionTracer | None = None
+    sync: SyncWatch | None = None
+    sync_task: asyncio.Future[Any] | None = None
+    watched: list[tuple[Any, Any]] = []
+    usb_boost = unicast.UsbThreadBoost.of(getattr(session, "transport", None))
+    usb_registered = usb_boost.registered  # one boost serves every stream of the card session
     try:
+        report["realtime"] = unicast.realtime_hints()
+        usb_boost.start()
+        logger.info("realtime hints: %s", report["realtime"])
+        for earbud in earbuds:
+            pacers.append(unicast.CisPacer(earbud.cis_link, args.depth, stall_timeout))
+        group = unicast.CigPacer(pacers, stall_timeout, grace_ms / 1000 if grace_ms else None)
+        if getattr(args, "trace", False):
+            tracer = trace.CompletionTracer(session.transport, pacers)
+        if len(earbuds) == 2:
+            sync = SyncWatch(session, frame_ms)
+            sync_task = asyncio.ensure_future(sync.run())
+            background.add(sync_task)
+        next_stats = started + args.stats_every
+        period_start = started
+        late_done = [0 for _ in pacers]
+        skipped_done = [0 for _ in pacers]
+        stalls_done = 0
+        for earbud in earbuds:
+            if earbud.cis_link is not None:
+                watched.append((earbud.cis_link, cis_lost(earbud.side)))
+                earbud.cis_link.on(earbud.cis_link.EVENT_DISCONNECTION, watched[-1][1])
         while (deadline is None or time.perf_counter() < deadline) and not (
             stop is not None and stop.is_set()
         ) and not lost:
             if on_tick is not None:
                 await on_tick(time.perf_counter(), reader, pacers)
-            await group.wait_room()
+            behind = await group.wait_room()
             left, right = reader.next_frame()
             channels = {"left": left, "right": right}
             if mono or any("mono" in s for s in sides):
@@ -117,6 +139,10 @@ async def stream_live(
                 sdu = b"".join(frames)
                 if sync is not None and sync.take_skip(index):
                     continue  # this CIS has a frame too many queued: let it drain
+                if index in behind:
+                    if sync is not None:
+                        sync.note_skip(index)  # its sequence numbers fall behind by one
+                    continue  # far behind in a loss burst: do not hold up the other earbud
                 pacer.send(sdu)
             sent_at = time.perf_counter()
             send_times.append(sent_at)
@@ -128,13 +154,16 @@ async def stream_live(
             now = time.perf_counter()
             if now >= next_stats:
                 next_stats = now + args.stats_every
-                period = reader.stats.snapshot_and_reset(frame_ms, rate / 1000)
+                period = reader.stats.snapshot_and_reset(frame_ms, pcm_rate / 1000)
                 period["t_s"] = round(now - started, 1)
                 period["send_intervals"] = unicast.interval_stats(send_times, frame_ms)
                 del send_times[:-1]
-                period["stalls"] = group.stalls
+                period["stalls"] = group.stalls - stalls_done  # per period, like the rest
+                stalls_done = group.stalls
                 period["late_sends"] = [n - done for n, done in zip(group.late_sends, late_done)]
                 late_done = list(group.late_sends)
+                period["skipped_sends"] = [n - done for n, done in zip(group.skipped, skipped_done)]
+                skipped_done = list(group.skipped)
                 period["missed_slots"] = missed_slots(now - period_start, period["frames"], frame_ms)
                 if sync is not None:
                     period["sync"] = sync.snapshot()
@@ -150,14 +179,24 @@ async def stream_live(
                 task.add_done_callback(background.discard)
     finally:
         unicast.end_realtime_hints()  # the tray goes on idling in this process
+        usb_boost.stop()
+        if usb_boost.context is not None:
+            report.setdefault("realtime", {})["usb_thread_mmcss"] = usb_boost.registered > usb_registered
         for link, handler in watched:
             link.remove_listener(link.EVENT_DISCONNECTION, handler)
+        if tracer is not None:
+            tracer.close()
+        if group is not None:
+            group.close()
+        for pacer in pacers:
+            pacer.close()
         if lost:
             report["cis_lost"] = lost
-        if sync is not None:
+        if sync_task is not None:
             sync_task.cancel()
+        if sync is not None:
             report["sync"] = sync.snapshot()
-        report["totals"] = reader.total.snapshot_and_reset(frame_ms, rate / 1000)
+        report["totals"] = reader.total.snapshot_and_reset(frame_ms, pcm_rate / 1000)
         report["totals"]["missed_slots"] = missed_slots(
             time.perf_counter() - started, report["totals"]["frames"], frame_ms)
         # Statistics only, and the in-step check was cancelled just above:
@@ -199,6 +238,11 @@ class SyncWatch:
             self.skipped[index] += 1
             return True
         return False
+
+    def note_skip(self, index: int) -> None:
+        """A write left out for another reason (CigPacer, an earbud far
+        behind): counted like ours, so the offset stays right."""
+        self.skipped[index] += 1
 
     def check(self, a: tuple[int, int], b: tuple[int, int]) -> None:
         if any(self.pending_skips):
@@ -261,7 +305,8 @@ def print_period(period: dict[str, Any]) -> None:
         f"squeezed {period['squeezed']}, stretched {period['stretched']}, "
         f"skipped {period['skipped_frames']}, short reads {period['short_reads']}, "
         f"missed slots ~{period.get('missed_slots')}, late sends {period.get('late_sends')}, "
-        f"send gaps >2x {send.get('over_2x')}, unacked so far {unacked}, "
+        f"skipped sends {period.get('skipped_sends')}, stalls {period.get('stalls')}, "
+        f"send gaps >2x {send.get('over_2x')} (longest {send.get('max_ms')} ms), unacked so far {unacked}, "
         f"L-R offset {(period.get('sync') or {}).get('offset_us')} us "
         f"(worst {(period.get('sync') or {}).get('worst_us')}, realigned {(period.get('sync') or {}).get('realigns')}), "
         f"flushed so far {flushed}"

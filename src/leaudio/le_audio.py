@@ -378,6 +378,57 @@ def probe_settings(records: list[dict[str, Any]]) -> list[Lc3Setting]:
     return sorted(chosen.values(), key=lambda s: (s.sampling_frequency_hz, s.frame_duration_us))
 
 
+def setting_fits(setting: Lc3Setting, records: list[dict[str, Any]]) -> bool:
+    """One of these Sink PAC records takes `setting` (rate, frame duration
+    and octets per frame)."""
+    for record in records:
+        if record.get("codec") != "LC3":
+            continue
+        caps = record.get("capabilities", {})
+        octets = caps.get("octets_per_frame", {"min": 0, "max": 0xFFFF})
+        if (setting.sampling_frequency_hz in caps.get("sampling_frequencies_hz", [])
+                and setting.frame_duration_us in caps.get("frame_durations_us", [])
+                and octets["min"] <= setting.octets_per_codec_frame <= octets["max"]):
+            return True
+    return False
+
+
+def choose_setting(wanted: Lc3Setting, devices: list[list[dict[str, Any]]]) -> Lc3Setting | None:
+    """The BAP setting to send to headphones whose devices (one earbud each,
+    or one headset) have these Sink PAC records: `wanted` if all of them take
+    it, else the best one they all take: highest sampling rate, then
+    `wanted`'s frame duration, then most octets. None if they share none.
+
+    The AZ100 takes every 48 kHz setting; other headphones may take only
+    10 ms frames, or fewer octets, or lower rates (BAP requires only 16_2
+    and 24_2 of a sink)."""
+    if all(setting_fits(wanted, records) for records in devices):
+        return wanted
+    shared = [s for s in BAP_LC3_SETTINGS if all(setting_fits(s, records) for records in devices)]
+    if not shared:
+        return None
+    return max(shared, key=lambda s: (s.sampling_frequency_hz,
+                                      s.frame_duration_us == wanted.frame_duration_us,
+                                      s.octets_per_codec_frame))
+
+
+def describe_lc3(records: list[dict[str, Any]]) -> str:
+    """Sink PAC records in one line for the log (bug reports): rates, frame
+    durations, octets, channels per record."""
+    parts = []
+    for record in records:
+        caps = record.get("capabilities", {})
+        if record.get("codec") != "LC3":
+            parts.append(str(record.get("codec", "?")))
+            continue
+        rates = "/".join(str(hz // 1000) for hz in caps.get("sampling_frequencies_hz", []))
+        frames = "/".join(f"{us / 1000:g}" for us in caps.get("frame_durations_us", []))
+        octets = caps.get("octets_per_frame", {})
+        parts.append(f"LC3 {rates} kHz, {frames} ms, {octets.get('min', '?')}-{octets.get('max', '?')} B, "
+                     f"{'/'.join(str(n) for n in caps.get('channel_counts', [1]))} ch")
+    return "; ".join(parts) or "no records"
+
+
 def codec_config_for(setting: Lc3Setting, allocation: int) -> bap.CodecSpecificConfiguration:
     return bap.CodecSpecificConfiguration(
         sampling_frequency=bap.SamplingFrequency.from_hz(setting.sampling_frequency_hz),

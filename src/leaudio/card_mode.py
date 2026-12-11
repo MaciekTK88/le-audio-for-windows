@@ -24,7 +24,8 @@ it again (`_windows_fresh`); else install on the running card.
 Installing a driver needs admin rights, so each switch asks for them (UAC).
 Only the installed app, in a folder that only administrators can change
 (`acl.install_protected`, normally Program Files), registers two scheduled
-tasks at its first switch that run the switch elevated without a prompt.
+tasks at its first switch (per account, `task_names`) that run the switch
+elevated without a prompt.
 Anyone can start those tasks, so whatever they run must be out of the
 user's reach: a developer checkout (code and .venv in the user's folders)
 never gets them, and its elevated switch removes tasks an older version
@@ -60,6 +61,8 @@ MODES = {
 WINDOWS_SERVICES = frozenset({"bthusb", "ibtusb"})
 TASK_PATH = "\\LE Audio for Windows\\"
 OLD_TASK_PATHS = ("\\AZ100\\",)  # before the rename (2026-12-01); they ran az100.card_mode
+# Each account's tasks carry its SID (task_names); these bare names are
+# from before 2026-12-06, when a second account's setup took them over.
 TASK_NAMES = {"le": "Card mode LE Audio", "windows": "Card mode Windows Bluetooth"}
 RESULT_PATH = ADMIN_DIR / "card-mode.json"
 LOG_PATH = ADMIN_DIR / "card-mode.log"
@@ -656,11 +659,24 @@ def tasks_allowed() -> tuple[bool, str]:
     return acl.install_protected(APP_DIR)
 
 
-def _task_executables() -> list[str]:
+def task_names(sid: str) -> dict[str, str]:
+    """The switch tasks of the account `sid`, per mode. A task runs as the
+    account that set it up (`-UserId`, interactive), so each account of a
+    per-machine install needs its own pair: under one pair of fixed names,
+    a second account's setup re-registered them for itself, and the first
+    account's switches then waited for a task that runs only while the
+    other account is logged on."""
+    return {mode: f"{name} ({sid})" for mode, name in TASK_NAMES.items()}
+
+
+def _task_executables(names: list[str] | None = None) -> list[str]:
+    """What the tasks in TASK_PATH run: all of them, or those named `names`."""
     result = _powershell(
-        "Get-ScheduledTask -TaskPath $env:AZ_PATH -ErrorAction SilentlyContinue | "
-        "ForEach-Object { $_.Actions | ForEach-Object { $_.Execute } }",
-        AZ_PATH=TASK_PATH)
+        "$tasks = @(Get-ScheduledTask -TaskPath $env:AZ_PATH -ErrorAction SilentlyContinue); "
+        "if ($env:AZ_NAMES) { $wanted = $env:AZ_NAMES.Split('|'); "
+        "$tasks = @($tasks | Where-Object { $wanted -contains $_.TaskName }) }; "
+        "$tasks | ForEach-Object { $_.Actions | ForEach-Object { $_.Execute } }",
+        AZ_PATH=TASK_PATH, AZ_NAMES="|".join(names or []))
     return [line.strip().strip('"') for line in result.stdout.splitlines() if line.strip()]
 
 
@@ -669,11 +685,11 @@ def _same_file(a: str, b: str) -> bool:
 
 
 def tasks_installed() -> bool:
-    """Whether both switch tasks exist and run this copy's Python. A
-    developer checkout and the packaged app register the same task names;
-    a task that runs another copy does not count, so the next switch
-    registers them again for this one (one UAC prompt)."""
-    return tasks_run_this_python(_task_executables(), pythonw())
+    """Whether this account's two switch tasks (task_names) exist and run
+    this copy's Python. A task that runs another copy does not count, so
+    the next switch registers them again for this one (one UAC prompt)."""
+    names = task_names(acl.current_user_sid())
+    return tasks_run_this_python(_task_executables(list(names.values())), pythonw())
 
 
 def tasks_run_this_python(executables: list[str], python: str) -> bool:
@@ -696,10 +712,16 @@ def install_tasks() -> None:
         "  Register-ScheduledTask -TaskPath $env:AZ_PATH -TaskName $name -Action $a -Principal $p "
         "-Settings $s -Description "
         "'LE Audio for Windows: switch the Bluetooth card driver (Intel AX211/AX210/BE200 only)' "
-        "-Force | Out-Null }"
+        "-Force | Out-Null }; "
+        # The pair under the bare names (before 2026-12-06): this account's
+        # or another's, which registers its own pair at its next switch.
+        "foreach ($old in $env:AZ_OLD.Split('|')) { "
+        "  Get-ScheduledTask -TaskPath $env:AZ_PATH -TaskName $old -ErrorAction SilentlyContinue | "
+        "Unregister-ScheduledTask -Confirm:$false }"
     )
+    names = task_names(acl.current_user_sid())  # setup_tasks checked: the account that asked
     result = _powershell(script, AZ_PY=pythonw(), AZ_DIR=str(APP_DIR), AZ_PATH=TASK_PATH,
-                         AZ_LE=TASK_NAMES["le"], AZ_WIN=TASK_NAMES["windows"])
+                         AZ_LE=names["le"], AZ_WIN=names["windows"], AZ_OLD="|".join(TASK_NAMES.values()))
     if result.returncode != 0:
         raise ModeError(f"could not register the tasks: {result.stderr.strip()[:300]}")
     _remove_task_folders(OLD_TASK_PATHS)  # the old ones would run a module that no longer exists
@@ -745,8 +767,9 @@ def _remove_task_folders(paths: tuple[str, ...]) -> None:
 
 
 def run_task(mode: str) -> None:
+    """Start this account's switch task for `mode` (task_names)."""
     result = _powershell("Start-ScheduledTask -TaskPath $env:AZ_PATH -TaskName $env:AZ_NAME",
-                         AZ_PATH=TASK_PATH, AZ_NAME=TASK_NAMES[mode])
+                         AZ_PATH=TASK_PATH, AZ_NAME=task_names(acl.current_user_sid())[mode])
     if result.returncode != 0:
         raise ModeError(f"could not start the switch task: {result.stderr.strip()[:300]}")
 

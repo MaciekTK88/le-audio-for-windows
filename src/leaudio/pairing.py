@@ -18,12 +18,16 @@ from typing import Any, Callable
 
 from bumble.device import Connection, Device
 
-from leaudio import earbuds_info, le_audio
+from leaudio import earbuds_info, le_audio, unicast
 from leaudio.headphones import Headphones
 
 logger = logging.getLogger(__name__)
 
 MEMBER_SCAN_S = 20.0
+
+
+class PairingLinkLost(Exception):
+    """The headphones' link dropped while pairing."""
 
 
 @dataclasses.dataclass
@@ -103,6 +107,15 @@ class Pairing:
             self._update(phase="done", result=result,
                          message=f"Paired {name}" + (f" ({len(members)} earbuds)" if len(members) > 1 else ""))
             return result
+        except asyncio.CancelledError:
+            # Bumble cancels the pending GATT requests of a link that drops
+            # (back into the case, out of range). Not ours to pass on: it
+            # reached Service.run and restarted the card (2026-12-06 review).
+            if not unicast.cancelled_inside():
+                raise  # our own task is being cancelled (quit)
+            self._update(phase="failed", message="Pairing failed: the headphones disconnected. "
+                                                 "Put them in pairing mode again and click Search again.")
+            raise PairingLinkLost(f"{name} disconnected while pairing") from None
         except Exception as error:
             self._update(phase="failed", message=f"Pairing failed: {error}")
             raise
@@ -120,7 +133,11 @@ class Pairing:
         connections.append(connection)
         logger.info("%s: %s", candidate.address, how)
         report, sirk = await earbuds_info.read_earbud(connection, probe=False)
+        logger.info("%s: %s", candidate.address, describe_sink(report))
         if not usable_sink(report):
+            if lc3_sink_records(report):
+                raise ValueError("its LE Audio output takes none of the standard LC3 settings this app "
+                                 f"sends ({le_audio.describe_lc3(lc3_sink_records(report))})")
             raise ValueError("this device has no LE Audio (LC3) audio output")
         size = report.get("csis", {}).get("coordinated_set_size")
         return str(connection.peer_address), sirk, size if isinstance(size, int) else 1
@@ -139,11 +156,32 @@ class Pairing:
         return members[:wanted]
 
 
-def usable_sink(report: dict[str, Any]) -> bool:
-    """Has an audio stream endpoint (ASCS) and at least one LC3 sink record."""
-    if not report.get("ascs") or report.get("ascs", {}).get("present") is False:
-        return False
+def lc3_sink_records(report: dict[str, Any]) -> list[dict[str, Any]]:
     records = report.get("pacs", {}).get("sink_pac")
     if not isinstance(records, list):
+        return []
+    return [r for r in records if isinstance(r, dict) and (r.get("codec") == "LC3" or r.get("codec_id") == 6)]
+
+
+def usable_sink(report: dict[str, Any]) -> bool:
+    """Has an audio stream endpoint (ASCS) and an LC3 sink that takes at
+    least one BAP setting (the stream picks the best of them)."""
+    if not report.get("ascs") or report.get("ascs", {}).get("present") is False:
         return False
-    return any(r.get("codec") == "LC3" or r.get("codec_id") == 6 for r in records if isinstance(r, dict))
+    return bool(le_audio.probe_settings([dict(r, codec="LC3") for r in lc3_sink_records(report)]))
+
+
+def describe_sink(report: dict[str, Any]) -> str:
+    """What the headphones told us, in one line for the log (bug reports
+    from headphones nobody here has)."""
+    pacs = report.get("pacs", {})
+    locations = (pacs.get("sink_audio_locations") or {}).get("names")
+    contexts = pacs.get("available_audio_contexts")
+    csis = report.get("csis", {})
+    ascs = report.get("ascs")
+    ases = (f"{len(ascs.get('sink', []))} sink ASEs" if isinstance(ascs, dict) and "sink" in ascs
+            else f"ASCS {report.get('ascs_error') or 'missing'}")
+    return (f"{le_audio.describe_lc3(lc3_sink_records(report))}; locations {locations}; "
+            f"available contexts {contexts.get('sink') if isinstance(contexts, dict) else contexts}; "
+            f"{ases}; set size {csis.get('coordinated_set_size')}, "
+            f"SIRK {csis.get('sirk_type', csis.get('sirk_error'))}")

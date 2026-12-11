@@ -195,3 +195,94 @@ def test_local_app_data_comes_from_windows(monkeypatch):
     real = paths.local_app_data()
     monkeypatch.setenv("LOCALAPPDATA", r"C:\somewhere else")
     assert paths.local_app_data() == real
+
+
+OTHER_USER = "S-1-5-21-1-2-3-1002"
+
+
+def test_each_account_has_its_own_switch_tasks(monkeypatch):
+    """With one pair of fixed names, a second account's setup re-registered
+    the tasks for itself (they run as the account that set them up)."""
+    mine, theirs = card_mode.task_names(SOME_USER), card_mode.task_names(OTHER_USER)
+    assert set(mine) == set(theirs) == set(card_mode.MODES)
+    assert not set(mine.values()) & set(theirs.values())
+    assert not set(mine.values()) & set(card_mode.TASK_NAMES.values())  # not the pre-2026-12-06 names
+    for name in mine.values():  # what Task Scheduler refuses in a task name
+        assert not set(name) & set(r'\/:*?"<>|'), name
+    scripts = []
+
+    def powershell(script, **env):
+        scripts.append((script, env))
+        return card_mode.subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+    monkeypatch.setattr(card_mode, "_powershell", powershell)
+    monkeypatch.setattr(acl, "current_user_sid", lambda: SOME_USER)
+    card_mode.tasks_installed()
+    assert scripts[-1][1]["AZ_NAMES"].split("|") == list(mine.values())  # only this account's pair counts
+    card_mode.run_task("le")
+    assert scripts[-1][1]["AZ_NAME"] == mine["le"]
+    card_mode.install_tasks()
+    register = next(env for script, env in scripts if "Register-ScheduledTask" in script)
+    assert (register["AZ_LE"], register["AZ_WIN"]) == (mine["le"], mine["windows"])
+    assert register["AZ_OLD"].split("|") == list(card_mode.TASK_NAMES.values())  # the shared old pair goes
+
+
+def test_the_task_scripts_parse(monkeypatch):
+    """The PowerShell the elevated side runs, checked by PowerShell's own
+    parser without running it (registering tasks needs admin rights)."""
+    if sys.platform != "win32":
+        pytest.skip("PowerShell")
+    scripts = []
+
+    def powershell(script, **env):
+        scripts.append(script)
+        return card_mode.subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+    monkeypatch.setattr(card_mode, "_powershell", powershell)
+    monkeypatch.setattr(acl, "current_user_sid", lambda: SOME_USER)
+    card_mode.install_tasks()
+    card_mode._task_executables(["a", "b"])
+    card_mode.run_task("windows")
+    card_mode._remove_task_folders(card_mode.OLD_TASK_PATHS)
+    check = ("$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput("
+             "$env:AZ_SCRIPT, [ref]$null, [ref]$errors); $errors | ForEach-Object { $_.Message }")
+    for script in scripts:
+        result = card_mode.subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", check],
+            env=dict(card_mode.os.environ, AZ_SCRIPT=script), capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0 and not result.stdout.strip(), (script, result.stdout, result.stderr)
+
+
+def test_reading_this_accounts_tasks_needs_no_admin():
+    """The real query (unelevated): this test PC's checkout has no tasks."""
+    if sys.platform != "win32":
+        pytest.skip("Task Scheduler")
+    assert card_mode._task_executables(list(card_mode.task_names(SOME_USER).values())) == []
+
+
+def test_the_uninstall_log_is_never_written_through_a_link(tmp_path):
+    """The clean-up runs elevated; its log folder is the user's. A file (or
+    a link) waiting under the log's name is removed, not written through."""
+    elsewhere = tmp_path / "someone else's file"
+    elsewhere.write_text("keep me", encoding="utf-8")
+    path = tmp_path / uninstall.LOG_NAME
+    try:
+        import os
+
+        os.link(elsewhere, path)  # a hard link planted under the log's name
+    except OSError:
+        path.write_text("an old log", encoding="utf-8")
+    log = uninstall.open_log(path)
+    assert log is not None
+    log.write("clean-up\n")
+    log.close()
+    assert elsewhere.read_text(encoding="utf-8") == "keep me"
+    assert path.read_text(encoding="utf-8") == "clean-up\n"
+    (tmp_path / "a folder").mkdir()
+    assert uninstall.open_log(tmp_path / "a folder") is None  # in the way: no file log, no error
+
+
+def test_the_uninstall_log_folder_comes_from_windows(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEMP", str(tmp_path / "chosen by someone"))
+    monkeypatch.setattr(paths, "local_app_data", lambda: tmp_path / "Local")
+    assert uninstall.log_path() == tmp_path / "Local" / "Temp" / uninstall.LOG_NAME

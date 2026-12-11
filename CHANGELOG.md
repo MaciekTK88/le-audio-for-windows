@@ -6,6 +6,8 @@ change how things work.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
 - **Intel AX210 (USB `8087:0032`) and BE200 (`8087:0036`), experimental and
@@ -24,18 +26,71 @@ change how things work.
 - After Windows Bluetooth mode the card keeps the firmware Intel's driver
   loaded until the next PC start. Restarting the card to load ours once
   left it unresponsive until Windows restarted.
+- The Bluetooth card starts about 2 seconds faster: the app asks Windows
+  for the card through SetupAPI and runs PowerShell only to explain a
+  problem.
+- Each Windows account gets its own pair of tasks for prompt-free card
+  switching. After this update the first switch asks for admin rights once
+  more, to register them.
+- The log says why a stream ended (quit, earbud left, or a request from the
+  tray) instead of "earbud left" for everything but Quit.
 
 ### Fixed
 
+- Starting a stream no longer waits 30 seconds or more when an earbud leaves
+  during the start, and a request from the tray (Quit too) stops the start
+  at once. Quitting during a start used to leave the earbuds connected to
+  the card.
+- When the headphones do not answer at the start of a stream, the tray tries
+  again after 5 seconds instead of 30.
+- Putting both earbuds into the case at the same moment ended the stream
+  only after 15 seconds; now at once.
+- Headphones other than the Technics AZ100 that pair but play nothing (issue 3:
+  Vivo TWS 5 Pro). The app sent every pair of headphones the AZ100's LC3
+  setting (48 kHz, 7.5 ms frames). It now asks the headphones what they take
+  and uses the closest setting (for example 10 ms frames, or 24 kHz), and the
+  "unspecified" audio context when they do not offer "media". Headphones
+  that take nothing the app can send get a clear message instead of card
+  restarts. The log lists what the headphones reported, for bug reports.
+- Headphones in use by a phone no longer say "connected" every few seconds.
+  After two connections in a row that end quickly, the app leaves them alone
+  until the PC plays sound or you click *Reconnect headphones*. An earbud
+  that refuses the stream ("low resources") no longer restarts the Bluetooth
+  card ("Card error, restarting").
+- Sound breaking up on both earbuds when one earbud loses several packets
+  in a row (more often under load): the other earbud no longer waits for
+  it. The streaming threads now run at real-time (MMCSS) priority while
+  streaming, like Windows' own audio, so programs running above normal
+  priority cannot hold them up. The 30-second log lines also show skipped
+  sends, stalls and the longest send gap.
 - A card that stopped responding ("Unknown USB Device (Device Descriptor
   Request Failed)") is recognised: the tray says to restart Windows instead
   of asking about the BIOS.
+- A new *Audio mode* applies whole to the next stream. Before, only the
+  buffer and queue depth changed; the LC3 setting and the radio settings
+  stayed those of the mode the card started with until the card restarted.
+- Headphones that disconnect while pairing end that attempt with a message
+  in the pairing window instead of restarting the Bluetooth card, and
+  *Search again* works afterwards.
+- *Card mode* and *Bluetooth* off work while the pairing window is open.
+- After the setup guide downloads the firmware, the card loads at once
+  instead of up to 15 seconds later.
+- The tray no longer adds three internal listeners to the card session with
+  every stream.
+- The streaming priority and garbage-collector settings are undone when a
+  stream fails while starting.
 
 ### Security
 
 - The driver switch still touches only one device: the present card from a
   fixed list of USB IDs (`src/leaudio/cards.py`). With none or more than one
   of them present, it refuses and changes nothing.
+- The uninstall clean-up, which runs with admin rights, finds the user's
+  Temp folder through Windows' known folder instead of the `TEMP` variable,
+  and creates its log fresh: it never writes through a file or link that
+  was already there.
+- The GitHub Actions workflows pin GitHub's own actions by commit instead of
+  by a tag that can be moved.
 
 ## [0.1.0] - 2026-12-01
 
@@ -90,4 +145,5 @@ AX211, Windows 11) with one pair of earbuds (Technics EAH-AZ100).
 - Stereo headsets have only been tested against simulated devices.
 - While the app holds the card, Windows' own Bluetooth is off.
 
+[0.2.0]: https://github.com/MaciekTK88/le-audio-for-windows/releases/tag/v0.2.0
 [0.1.0]: https://github.com/MaciekTK88/le-audio-for-windows/releases/tag/v0.1.0

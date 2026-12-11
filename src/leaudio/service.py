@@ -13,6 +13,7 @@ itself restart it.
 from __future__ import annotations
 
 import asyncio
+import collections
 import dataclasses
 import json
 import logging
@@ -21,7 +22,7 @@ import types
 from pathlib import Path
 from typing import Any, Callable
 
-from bumble import core
+from bumble import core, hci
 from bumble.device import Connection, Device
 
 from leaudio import (
@@ -35,6 +36,44 @@ CONNECT_TRY_S = 4.0  # one connection attempt per earbud while waiting for them
 SECOND_EARBUD_S = 8.0  # after one earbud connected, how long to wait for the other
 REFUSED_RETRY_S = 300.0  # an earbud that refused our keys is tried again after this
 CONFIG_NAME = "service.json"
+# An earbud that ends its link with one of these reasons while the stream is
+# being set up chose to (busy, back in the case, switching off): restarting
+# the card does not help, and retrying every 2 s did not either (2026-12-10,
+# docs/FINDINGS.md).
+EARBUD_ENDED = frozenset({
+    hci.HCI_REMOTE_USER_TERMINATED_CONNECTION_ERROR,
+    hci.HCI_REMOTE_DEVICE_TERMINATED_CONNECTION_DUE_TO_LOW_RESOURCES_ERROR,
+    hci.HCI_REMOTE_DEVICE_TERMINATED_CONNECTION_DUE_TO_POWER_OFF_ERROR,
+})
+# Each connection makes the earbuds say "connected". While a phone uses them
+# (or at the edge of the radio range) our links end within seconds, and
+# connecting again at once made them say it every 13-20 s for half an hour
+# (2026-12-10). So after links that ended quickly the service holds off
+# (_hold_off): one more try soon, then only while this PC plays sound, with
+# longer and longer gaps.
+SHORT_LINK_S = 180.0  # a stream that ended sooner than this counts as "quickly"
+QUIET_RETRIES = 1  # tries again without sound playing on the PC
+RETRY_AFTER_S = (5.0, 10.0, 30.0, 60.0, 300.0)  # after the 1st, 2nd, ... and every later one in a row
+MAX_DROPS = 3  # links that drop while encrypting, before giving up the round
+HOLD_POLL_S = 1.0  # looking for sound: playing in 3 of the last 5 looks (not a notification)
+PCM_RATE = 48000  # what we capture from Windows, whatever LC3 rate the headphones take
+UNSUPPORTED_PAUSE_S = 120.0  # headphones that take nothing we can send: each try is a "connected"
+
+
+class EarbudRefused(Exception):
+    """An earbud ended its link while the stream was being set up (reasons
+    in EARBUD_ENDED): its own choice, not a card error."""
+
+    def __init__(self, reasons: list[int]) -> None:
+        super().__init__("an earbud ended the link (reason " + ", ".join(f"0x{r:02x}" for r in reasons) + ")")
+        self.reasons = reasons
+
+
+def hold_text(name: str, needs_sound: bool) -> str:
+    """The tray status while holding off: why, and how to connect now."""
+    if needs_sound:
+        return f"{name}: busy with a phone? Connects when this PC plays sound, or now: Reconnect headphones"
+    return f"{name}: the connection ended quickly (busy with a phone?), trying once more"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -122,13 +161,19 @@ class Service:
         # Members that refused our keys (reset, or paired elsewhere): skipped
         # until this time (time.monotonic) or until they are paired again.
         self._refused: dict[str, float] = {}
+        # Links in a row that ended quickly (_count_link); kept when the card
+        # restarts, forgotten when the user does something in the tray.
+        self._short_links = 0
 
     # Called from the tray thread.
     def request_stop(self) -> None:
         self._call(self._do_stop)
 
     def request_reconnect(self) -> None:
-        self._call(lambda: self._session_stop.set() if self._session_stop else None)
+        """End the stream and connect again now, also while holding off; also
+        ends a pause, e.g. the wait after "firmware missing" once the setup
+        guide has downloaded it."""
+        self._call(self._release)
 
     def set_auto_switch(self, enabled: bool) -> None:
         self._call(lambda: self._do_auto_switch(enabled))
@@ -178,7 +223,9 @@ class Service:
         self._release()
 
     def _release(self) -> None:
-        """Make the card session end soon and the main loop look again."""
+        """Make the card session end soon and the main loop look again. The
+        user asked for something, so earlier short links no longer count."""
+        self._short_links = 0
         if self._session_stop is not None:
             self._session_stop.set()
         if self._wake is not None:
@@ -231,7 +278,7 @@ class Service:
             self.config.audio_mode = mode
             self._save()
             if self._session_stop is not None:
-                self._session_stop.set()  # the next stream uses the new mode
+                self._session_stop.set()  # the next stream uses the new mode (_serve_card)
 
     def _do_bluetooth(self, on: bool) -> None:
         if on != self.config.bluetooth_on:
@@ -336,15 +383,20 @@ class Service:
         self._pairing_commands = commands
         until = asyncio.Event()
         scan = asyncio.ensure_future(flow.scan(until))
+        assert self._stop is not None and self._wake is not None
         try:
             while self._active():
+                # A card mode switch or Bluetooth off (_wake) ends pairing too,
+                # not only Quit (_stop) and the window's own commands.
                 getter = asyncio.ensure_future(commands.get())
-                stopper = asyncio.ensure_future(self._stop.wait())
-                await asyncio.wait([getter, stopper], return_when=asyncio.FIRST_COMPLETED)
-                stopper.cancel()
+                waiters = [asyncio.ensure_future(self._stop.wait()), asyncio.ensure_future(self._wake.wait())]
+                await asyncio.wait([getter, *waiters], return_when=asyncio.FIRST_COMPLETED)
+                for waiter in waiters:
+                    waiter.cancel()
+                self._wake.clear()
                 if not getter.done():
                     getter.cancel()
-                    break
+                    continue  # _active() decides
                 command, argument = getter.result()
                 if command == "stop":
                     break
@@ -410,6 +462,7 @@ class Service:
             retransmission_number=mode.retransmission_number,
             max_transport_latency_ms=mode.max_transport_latency_ms,
             ccids=(controls.CCID,) if self.config.earbud_controls else (),
+            adapt=True,  # headphones other than the AZ100 may not take the mode's LC3 setting
         )
 
     async def _run_card(self) -> None:
@@ -421,12 +474,12 @@ class Service:
         async with link.card(options, services) as (transport, device):
             watcher = asyncio.ensure_future(server.watch(device)) if server is not None else None
             try:
-                await self._serve_card(transport, device, options)
+                await self._serve_card(transport, device)
             finally:
                 if watcher is not None:
                     watcher.cancel()
 
-    async def _serve_card(self, transport: Any, device: Device, options: link.LinkOptions) -> None:
+    async def _serve_card(self, transport: Any, device: Device) -> None:
         failures = 0
         while self._active():
             if self._pairing_wanted:
@@ -451,15 +504,30 @@ class Service:
                 self._set("setup", problem)
                 await self._pause(15)
                 continue
+            if self._short_links:
+                await self._hold_off()
+                if not self._listening():
+                    continue
             connections = await self._wait_for_earbuds(device, usable)
             if not connections:
                 continue
+            pause = 0.0  # after both links are closed: the earbuds are free meanwhile
             try:
-                await self._stream(transport, device, connections, options)
+                # The audio mode as it is now: one picked in the tray menu
+                # while the card is loaded applies to the next stream whole
+                # (LC3 setting and QoS too, not only depth and buffer).
+                await self._stream(transport, device, connections, self._options())
                 failures = 0
+            except link.Unsupported as error:  # the headphones, not the card: retrying changes little
+                name = self.current.name if self.current else "The headphones"
+                logger.warning("%s: %s", name, error)
+                self._set("setup", f"{name}: {error}")
+                pause = UNSUPPORTED_PAUSE_S
             except link.SetupError as error:  # the sound output, not the card
                 self._set("setup", str(error))
-                await self._pause(15)
+                pause = 15
+            except EarbudRefused as error:  # the earbud's choice, not the card
+                logger.warning("stream not started: %s", error)
             except (Exception, asyncio.CancelledError) as error:  # noqa: BLE001
                 if isinstance(error, asyncio.CancelledError) and not unicast.cancelled_inside():
                     raise
@@ -468,10 +536,43 @@ class Service:
                 if failures >= 3:
                     raise  # restart the card
                 self._set("error", f"Stream failed, trying again: {error!r}")
-                await self._pause(2)
+                pause = 2
             finally:
                 for connection in connections:
                     await link.disconnect_quietly(connection)
+            if pause:
+                await self._pause(pause)
+
+    def _count_link(self, lasted_s: float, reasons: list[int], lost: bool) -> None:
+        """A link to the headphones ended after `lasted_s` of streaming: does
+        it look like they are in use elsewhere (or out of range)?"""
+        power_off = hci.HCI_REMOTE_DEVICE_TERMINATED_CONNECTION_DUE_TO_POWER_OFF_ERROR in reasons
+        if power_off or lasted_s >= SHORT_LINK_S:  # put away, or it worked
+            self._short_links = 0
+        elif lost and self._listening():
+            self._short_links += 1
+
+    async def _hold_off(self) -> None:
+        """After links that ended quickly: wait until it is worth connecting
+        again, or until the user asks for it (_release)."""
+        count = self._short_links
+        wait = RETRY_AFTER_S[min(count, len(RETRY_AFTER_S)) - 1]
+        needs_sound = count > QUIET_RETRIES
+        name = self.current.name if self.current else "Headphones"
+        logger.info("%d short links in a row: next try in %.0f s%s", count, wait,
+                    " or later, when this PC plays sound" if needs_sound else "")
+        self._set("waiting", hold_text(name, needs_sound))
+        target = audio_output.find_output(self.config.device)
+        target_id = target["id"] if target else None
+        heard: collections.deque[bool] = collections.deque(maxlen=5)
+        started = time.monotonic()
+        while self._listening() and self._short_links == count:
+            if needs_sound:
+                heard.append(audio_output.playing(target_id))
+            if time.monotonic() - started >= wait and (not needs_sound or sum(heard) >= 3):
+                logger.info("holding off is over: connecting again")
+                return
+            await self._pause(HOLD_POLL_S)
 
     async def _wait_for_earbuds(self, device: Device, saved: list[headphones.Headphones]) -> list[Connection]:
         """Connect the first saved headphones that show up (all their members,
@@ -480,8 +581,10 @@ class Service:
         names = " or ".join(h.name for h in saved)
         self._set("waiting", f"Waiting for {names} (take them out of the case / switch them on)")
         connected: dict[str, Connection] = {}
+        ended: list[int] = []  # why links connected here ended meanwhile (HCI reasons)
         first_at: float | None = None
         chosen: headphones.Headphones | None = None
+        drops = 0
         while self._listening():
             candidates = chosen.members if chosen else [m for h in saved for m in h.members]
             for member in candidates:
@@ -494,23 +597,30 @@ class Service:
                 try:
                     connection = await link.connect_member(device, member, timeout=CONNECT_TRY_S,
                                                            interrupt=self._wake)
-                except (core.TimeoutError, core.ConnectionError, asyncio.TimeoutError, link.PeerLeft):
-                    continue  # still in the case / off / gone again
+                except link.PeerLeft as error:  # gone again
+                    logger.info("%s", error)
+                    drops += 1
+                    continue
+                except (core.TimeoutError, core.ConnectionError, asyncio.TimeoutError):
+                    continue  # still in the case / off
                 except link.LostBond as error:
                     owner = next(h for h in saved if member in h.members)
                     logger.warning("%s: %s", owner.name, error)
                     self._refused[member] = time.monotonic() + REFUSED_RETRY_S
                     continue
                 except core.ProtocolError as error:  # another refusal: try again next round
-                    logger.warning("connecting %s failed: %r", member, error)
+                    logger.warning("connecting %s failed: %s", member, error)  # %s: with the HCI error name
                     continue
                 logger.info("connected %s", member)
                 connected[member] = connection
+                connection.on(connection.EVENT_DISCONNECTION, ended.append)
                 chosen = chosen or next(h for h in saved if member in h.members)
                 self.current = chosen
                 first_at = first_at or time.monotonic()
                 self._set("connecting", f"{chosen.name}: connected {len(connected)} of {len(chosen.members)}")
                 break  # look at the chosen set's other members next
+            if drops >= MAX_DROPS and not connected:
+                break  # each of these was a "connected" in the user's ears
             done = chosen is not None and all(m in connected or self._is_refused(m) for m in chosen.members)
             late = first_at is not None and time.monotonic() - first_at > SECOND_EARBUD_S
             if done or late:
@@ -519,58 +629,82 @@ class Service:
                 break  # all of them refused our keys: _serve_card says so
         # One may have dropped again (back into the case) while we waited.
         alive = [c for c in connected.values() if c.handle in device.connections]
+        for connection in connected.values():
+            connection.remove_listener(connection.EVENT_DISCONNECTION, ended.append)
         if not self._listening():
             for connection in alive:
                 await link.disconnect_quietly(connection)
             return []
+        if not alive and (connected or drops >= MAX_DROPS):
+            # One earbud into the case after the other (0x15) is not "busy
+            # elsewhere": it resets the count (2026-12-10, user's log).
+            self._count_link(0.0, [int(r) for r in ended], lost=True)
         return alive
 
     async def _stream(
         self, transport: Any, device: Device, connections: list[Connection], options: link.LinkOptions
     ) -> None:
         assert self._stop is not None
+        mode = self.audio_mode  # the same mode as `options` (_serve_card): no await in between
+        rate = PCM_RATE  # captured from Windows; LC3 downsamples for headphones that take less
+        try:
+            source = capture.LoopbackCapture(self.config.device, rate)
+        except RuntimeError as error:
+            raise link.SetupError(str(error)) from error
+        ring = capture.StereoRing(capacity_frames=rate)
+        args = types.SimpleNamespace(
+            depth=mode.depth, gain_db=0.0, seconds=0, stats_every=30.0,
+            cis_grace_ms=self.config.cis_grace_ms, trace=False, keep_periods=20,
+        )
+        report: dict[str, Any] = {"started": time.strftime("%Y-%m-%d %H:%M:%S")}
+        self.last_session = report
+
         stop = asyncio.Event()
         self._session_stop = stop
         if not self._listening():
             stop.set()
         dropped: list[str] = []
 
-        def on_disconnection(reason: int) -> None:
-            dropped.append(str(reason))
-            stop.set()  # an earbud went back into the case (or out of range)
+        def watch(connection: Connection) -> None:
+            def on_disconnection(reason: int) -> None:
+                dropped.append(str(reason))
+                if not self._streaming:
+                    logger.info("%s ended the link while the stream was starting (reason 0x%02x)",
+                                getattr(connection, "peer_address", "an earbud"), reason)
+                stop.set()  # an earbud went back into the case (or out of range)
 
-        for connection in connections:
             connection.on(connection.EVENT_DISCONNECTION, on_disconnection)
+            watched.append((connection, on_disconnection))
 
-        setting = options.setting
-        rate = setting.sampling_frequency_hz
-        try:
-            source = capture.LoopbackCapture(self.config.device, rate)
-        except RuntimeError as error:
-            raise link.SetupError(str(error)) from error
-        ring = capture.StereoRing(capacity_frames=rate)
-        reader = capture.FrameReader(
-            ring,
-            rate * setting.frame_duration_us // 1_000_000,
-            target_samples=int(self.audio_mode.buffer_ms * rate / 1000),
-            hysteresis_samples=int(1.5 * rate / 1000),
-        )
-        args = types.SimpleNamespace(
-            depth=self.audio_mode.depth, gain_db=0.0, seconds=0, stats_every=30.0,
-            cis_grace_ms=self.config.cis_grace_ms, trace=False, keep_periods=20,
-        )
-        report: dict[str, Any] = {"started": time.strftime("%Y-%m-%d %H:%M:%S")}
-        self.last_session = report
+        # Taken off when the stream ends: our own disconnection afterwards
+        # (_serve_card) logged "ended the link while the stream was starting
+        # (reason 0x16)" for every stream (2026-12-10).
+        watched: list[tuple[Connection, Callable[[int], None]]] = []
+        for connection in connections:
+            watch(connection)
+
         started = time.monotonic()
+        streaming_since: float | None = None
+        failed = False
         self._set("connecting", "Starting the audio stream")
         try:
-            async with link.streaming(device, connections, options, report, transport) as session:
+            # `stop` also ends the setup: an earbud that left, or a request
+            # from the tray (Quit too), no longer waits for GATT timeouts.
+            async with link.streaming(device, connections, options, report, transport, abort=stop) as session:
                 sides = " and ".join(e.side for e in session.earbuds)
+                # The headphones' setting (options.adapt), not necessarily the mode's.
+                reader = capture.FrameReader(
+                    ring,
+                    rate * session.parameters.setting.frame_duration_us // 1_000_000,
+                    target_samples=int(mode.buffer_ms * rate / 1000),
+                    hysteresis_samples=int(1.5 * rate / 1000),
+                )
                 try:
                     source.start(ring)
                 except RuntimeError as error:  # e.g. not 48000 Hz
                     raise link.SetupError(str(error)) from error
                 self._streaming = True
+                streaming_since = time.monotonic()
                 if self.config.auto_switch:
                     logger.info(self.switch.switch_to_output())
                     self._save()
@@ -584,15 +718,45 @@ class Service:
                 else:
                     self._set("streaming", f"Streaming to {earbuds}")
                 await play.stream_live(session, reader, args, report, source, stop=stop)
+        except (Exception, asyncio.CancelledError) as error:
+            # Bumble cancels the pending GATT request of a link that drops:
+            # that CancelledError (or the error a later step gets) is the
+            # earbud's doing. Ours (quit) and SetupError go through as they are.
+            ended = [int(r) for r in dropped if int(r) in EARBUD_ENDED]
+            ours = isinstance(error, asyncio.CancelledError) and not unicast.cancelled_inside()
+            requested = isinstance(error, link.SetupAborted) and not dropped  # a request from the tray
+            failed = not ours and not requested and not isinstance(error, link.SetupError)
+            if requested:
+                return
+            if ended and not self._streaming and failed:
+                raise EarbudRefused(ended) from error
+            raise
         finally:
+            for connection, handler in watched:
+                connection.remove_listener(connection.EVENT_DISCONNECTION, handler)
             self._streaming = False
             self._session_stop = None
+            lasted = time.monotonic() - streaming_since if streaming_since is not None else 0.0
+            self._count_link(lasted, [int(r) for r in dropped],
+                             lost=failed or bool(dropped or report.get("cis_lost")))
             source.stop()
             if self.config.auto_switch or self.switch.saved:
                 logger.info(self._restore_output())
             totals = report.get("totals", {})
             logger.info(
                 "stream ended after %.0f s (%s): missed slots %s, underruns %s, dropped %s",
-                time.monotonic() - started, "stopped" if self._stop.is_set() else "earbud left",
+                time.monotonic() - started, end_reason(self._stop.is_set(), bool(dropped or report.get("cis_lost")),
+                                                       stop.is_set()),
                 totals.get("missed_slots"), totals.get("underruns"), dropped,
             )
+
+
+def end_reason(quitting: bool, earbud_left: bool, requested: bool) -> str:
+    """Why a stream ended, for the log (people attach it to bug reports)."""
+    if quitting:
+        return "quit"
+    if earbud_left:
+        return "earbud left"
+    if requested:
+        return "a request from the tray (reconnect, audio mode, sound output, pairing, Bluetooth, card mode)"
+    return "error or end of the stream"

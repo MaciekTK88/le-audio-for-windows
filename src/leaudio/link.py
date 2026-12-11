@@ -21,7 +21,7 @@ from bumble.device import Connection, Device
 from bumble.transport import open_transport
 from bumble.transport.common import TransportInitError
 
-from leaudio import card_mode, driver_check, earbuds_info, fetch_firmware, le_audio, unicast
+from leaudio import card_mode, cards, driver_check, earbuds_info, fetch_firmware, le_audio, unicast
 from leaudio.intel_card import make_driver
 from leaudio.paths import FIRMWARE_DIR, use_project_firmware_dir
 
@@ -51,6 +51,32 @@ class PeerLeft(Exception):
     """The link dropped while connecting (back into the case, out of range)."""
 
 
+class Unsupported(SetupError):
+    """The headphones take no LC3 setting this app can send."""
+
+
+class SetupAborted(Exception):
+    """The stream setup was given up: `abort` was set (an earbud's link
+    dropped, or the tray asked for something)."""
+
+
+async def unless_aborted(abort: asyncio.Event | None, coroutine: Any) -> Any:
+    """Await `coroutine`, but cancel it (its own clean-up still runs) and
+    raise SetupAborted once `abort` is set.
+
+    A GATT request on a link that is already gone is never sent (Bumble only
+    warns "connection 0x.... not found") and waits for its full timeout:
+    stream setup waited 30 s and more for an earbud that had left, and Quit
+    (which waits 20 s for the service) exited with both links still open on
+    the card (2026-12-10)."""
+    if abort is None:
+        return await coroutine
+    try:
+        return await unicast.unless_set(abort, coroutine)
+    except unicast.Interrupted:
+        raise SetupAborted("stream setup stopped") from None
+
+
 @dataclasses.dataclass
 class LinkOptions:
     setting: le_audio.Lc3Setting = SETTINGS["48_5"]
@@ -61,6 +87,9 @@ class LinkOptions:
     retransmission_number: int | None = None
     max_transport_latency_ms: int | None = None
     ccids: tuple[int, ...] = ()  # content control services for the stream (controls.CCID)
+    # Follow the headphones' PACS for the LC3 setting and context (the tray);
+    # the stream's setting is then session.parameters.setting, not `setting`.
+    adapt: bool = False
 
 
 def parse_member(text: str) -> hci.Address:
@@ -112,7 +141,9 @@ def describe_session(session: unicast.Session) -> None:
         )
     p = session.parameters
     print(
-        f"  presentation delay {p.presentation_delay_us} us, RTN {p.retransmission_number}, "
+        f"  {p.setting.name} ({p.setting.sampling_frequency_hz} Hz, {p.setting.frame_duration_us / 1000} ms, "
+        f"{p.setting.octets_per_codec_frame} B), context 0x{p.contexts:04x}, "
+        f"presentation delay {p.presentation_delay_us} us, RTN {p.retransmission_number}, "
         f"max transport latency {p.max_transport_latency_ms} ms"
     )
 
@@ -125,16 +156,14 @@ async def card(
     `services` (GATT services, e.g. controls.gatt_services) are served to the
     headphones."""
     use_project_firmware_dir()
-    state = driver_check.read_state()
-    if state.kind not in (driver_check.WINUSB, driver_check.UNKNOWN):
-        raise SetupError(driver_check.describe(state))
+    transport_name, model = card_to_open()
     if not fetch_firmware.is_ready(FIRMWARE_DIR):
         raise SetupError("Intel's Bluetooth firmware is not downloaded yet: tray menu > Setup guide "
                          "(or leaudio-fetch-firmware)")
-    name = options.transport or driver_check.card_transport(state)
-    if state.card is not None and not state.card.tested:
+    name = options.transport or transport_name
+    if model is not None and not model.tested:
         logger.warning("card: %s; please report how it works (GitHub issue, compatibility report)",
-                       state.card.label)
+                       model.label)
     # Back from Windows Bluetooth mode the card still runs the firmware
     # Intel's driver loaded, and we keep it: restarting the card into its
     # bootloader to load ours failed once in six times on 2026-12-02 (the card
@@ -158,6 +187,27 @@ async def card(
             yield transport, device
         finally:
             unicast.end_high_resolution_timers()
+
+
+def card_to_open() -> tuple[str, cards.CardModel | None]:
+    """(Bumble transport, model) of the present card, or SetupError saying
+    why it cannot be used.
+
+    SetupAPI first (card_mode.present_card, well under a second): the
+    usual case, exactly one known card on WinUSB. Anything else goes to
+    PowerShell's fuller look (driver_check.read_state, about 2 s on
+    2026-12-06), which names the problem: stuck, missing, several cards,
+    another driver. If Windows cannot be asked at all, the AX211, as before."""
+    try:
+        present = card_mode.present_card()
+    except (OSError, card_mode.ModeError):  # SeveralCards included: read_state explains it
+        present = None
+    if present is not None and present.service.lower() == "winusb":
+        return present.model.transport, present.model
+    state = driver_check.read_state()
+    if state.kind not in (driver_check.WINUSB, driver_check.UNKNOWN):
+        raise SetupError(driver_check.describe(state))
+    return driver_check.card_transport(state), state.card
 
 
 async def _open_card_transport(name: str) -> Any:
@@ -269,25 +319,35 @@ async def streaming(
     options: LinkOptions,
     report: dict[str, Any] | None = None,
     transport: Any = None,
+    abort: asyncio.Event | None = None,
 ) -> AsyncIterator[unicast.Session]:
-    """Both (or one) Sink ASEs Streaming on the connected earbuds."""
+    """Both (or one) Sink ASEs Streaming on the connected earbuds. Setting
+    `abort` stops the setup at once (SetupAborted, unless_aborted)."""
     setting = options.setting
     session = None
     try:
+        gone = [c for c in connections if c.handle not in device.connections]
+        if gone:  # left between connecting and now: nothing would answer
+            raise SetupAborted(f"{gone[0].peer_address} is no longer connected")
         print(
             f"Setting up streams ({setting.name}: {setting.sampling_frequency_hz} Hz, "
             f"{setting.frame_duration_us / 1000} ms, {setting.octets_per_codec_frame} B)..."
         )
-        session = await unicast.open_session(
-            device,
-            connections,
-            setting,
-            contexts=unicast.CONTEXTS[options.context],
-            presentation_delay_us=options.presentation_delay_us,
-            retransmission_number=options.retransmission_number,
-            max_transport_latency_ms=options.max_transport_latency_ms,
-            ccids=options.ccids,
-        )
+        try:
+            session = await unless_aborted(abort, unicast.open_session(
+                device,
+                connections,
+                setting,
+                contexts=unicast.CONTEXTS[options.context],
+                presentation_delay_us=options.presentation_delay_us,
+                retransmission_number=options.retransmission_number,
+                max_transport_latency_ms=options.max_transport_latency_ms,
+                ccids=options.ccids,
+                adapt=options.adapt,
+            ))
+        except unicast.UnsupportedHeadphones as error:
+            raise Unsupported(f"{error}. Please report the headphones' name and this message "
+                              "(GitHub issue, compatibility report)") from error
         session.transport = transport
         if report is not None:
             report["session"] = session.describe()

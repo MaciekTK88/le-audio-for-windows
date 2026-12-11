@@ -16,7 +16,7 @@ like the uninstaller) before it deletes the files:
 
 --silent (silent uninstall): no questions; the card goes back to Windows
 Bluetooth, the data stays. Never fails the uninstall: problems are logged
-to %TEMP%\\leaudio-uninstall.log.
+to %TEMP%\\leaudio-uninstall.log (`log_path`).
 """
 
 from __future__ import annotations
@@ -27,9 +27,9 @@ import logging
 import os
 import shutil
 import stat
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import TextIO
 
 from leaudio import autostart, card_mode, paths, tray
 
@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 TITLE = "Uninstall LE Audio for Windows"
 MB_YESNO, MB_ICONQUESTION, MB_DEFBUTTON2, IDYES = 0x4, 0x20, 0x100, 6
+LOG_NAME = "leaudio-uninstall.log"
 
 
 def ask(text: str, default_no: bool = False) -> bool:
@@ -53,6 +54,28 @@ def user_data_dir() -> Path:
     prompt runs this: then it is that administrator's folder, and the user's
     own data stays; docs/INSTALL.md.)"""
     return paths.local_app_data() / paths.APP_NAME
+
+
+def log_path() -> Path:
+    """The account's own Temp folder (%TEMP% by default), from Windows'
+    LocalAppData known folder: like user_data_dir, not from the TEMP
+    variable, which any program of the user can point elsewhere."""
+    return paths.local_app_data() / "Temp" / LOG_NAME
+
+
+def open_log(path: Path) -> TextIO | None:
+    """A new, empty log file at `path`, or None if that cannot be made.
+
+    This process is elevated and the folder is the user's: a file waiting
+    there, or a link planted in its place, is removed (which deletes only
+    the link) and the log is created only if nothing is there any more
+    (exclusive create), so the admin process never writes through a link
+    into some other file."""
+    try:
+        path.unlink(missing_ok=True)
+        return open(path, "x", encoding="utf-8")  # noqa: SIM115 - the log, open until the process ends
+    except OSError:
+        return None
 
 
 def run(silent: bool, ask: Callable[[str, bool], bool] = ask) -> list[str]:
@@ -109,8 +132,12 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Clean-up before uninstalling LE Audio for Windows.")
     parser.add_argument("--silent", action="store_true", help="no questions")
     args = parser.parse_args(argv)
-    logging.basicConfig(filename=Path(tempfile.gettempdir()) / "leaudio-uninstall.log", level=logging.INFO,
-                        encoding="utf-8", format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        log = open_log(log_path())
+    except OSError:  # the known folder could not be read
+        log = None
+    handler = logging.StreamHandler(log) if log is not None else logging.NullHandler()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[handler])
     logger.info("uninstall clean-up (%s, data %s, pid %s)", paths.APP_DIR, paths.DATA_DIR, os.getpid())
     run(args.silent)
 

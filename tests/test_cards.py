@@ -263,30 +263,69 @@ def test_unknown_state_opens_the_ax211_as_before():
 
 # --- link.card opens the present card -----------------------------------------------
 
-@pytest.mark.parametrize("instance_id, model", EACH_CARD)
-async def test_link_opens_the_present_cards_transport(monkeypatch, instance_id, model):
+def open_refused(monkeypatch):
+    """link.card up to opening the card, which is refused; returns the names it tried."""
     opened = []
 
     async def refused(name):
         opened.append(name)
         raise link.usb1.USBErrorAccess()
 
-    state = driver_check.CardDriverState(driver_check.WINUSB,
-                                         driver_check.parse_pnp_json(json.dumps([pnp(instance_id)])))
     monkeypatch.setattr(link, "use_project_firmware_dir", lambda: None)
-    monkeypatch.setattr(link.driver_check, "read_state", lambda: state)
     monkeypatch.setattr(link.fetch_firmware, "is_ready", lambda folder: True)
     monkeypatch.setattr(link, "open_transport", refused)
     monkeypatch.setattr(card_mode, "restart_pending", lambda: False)
+    return opened
+
+
+@pytest.mark.parametrize("instance_id, model", EACH_CARD)
+async def test_link_opens_the_present_cards_transport(monkeypatch, instance_id, model):
+    """The usual case needs SetupAPI only: no PowerShell (about 2 s per card start)."""
+    opened = open_refused(monkeypatch)
+    monkeypatch.setattr(card_mode, "present_card", lambda: card_mode.PresentCard(model, instance_id, "WinUSB"))
+    monkeypatch.setattr(link.driver_check, "read_state", lambda: pytest.fail("PowerShell is not needed"))
     with pytest.raises(link.SetupError, match=model.transport):
         async with link.card(link.LinkOptions()):
             pass
     assert opened == [model.transport]
 
 
+@pytest.mark.parametrize("instance_id, model", EACH_CARD)
+async def test_link_asks_powershell_when_setupapi_cannot_say(monkeypatch, instance_id, model):
+    def no_setupapi():
+        raise OSError("no setupapi")
+
+    opened = open_refused(monkeypatch)
+    state = driver_check.CardDriverState(driver_check.WINUSB,
+                                         driver_check.parse_pnp_json(json.dumps([pnp(instance_id)])))
+    monkeypatch.setattr(card_mode, "present_card", no_setupapi)
+    monkeypatch.setattr(link.driver_check, "read_state", lambda: state)
+    with pytest.raises(link.SetupError, match=model.transport):
+        async with link.card(link.LinkOptions()):
+            pass
+    assert opened == [model.transport]
+
+
+async def test_link_explains_a_card_that_is_not_on_winusb(monkeypatch):
+    open_refused(monkeypatch)
+    monkeypatch.setattr(card_mode, "present_card",
+                        lambda: card_mode.PresentCard(cards.AX211, AX211_ID, "BTHUSB"))
+    state = driver_check.CardDriverState(driver_check.WINDOWS_BT,
+                                         driver_check.parse_pnp_json(json.dumps([pnp(AX211_ID)])))
+    monkeypatch.setattr(link.driver_check, "read_state", lambda: state)
+    monkeypatch.setattr(link, "open_transport", lambda name: pytest.fail("nothing may be opened"))
+    with pytest.raises(link.SetupError, match="Intel driver"):
+        async with link.card(link.LinkOptions()):
+            pass
+
+
 async def test_link_refuses_two_cards(monkeypatch):
+    def several():
+        raise card_mode.SeveralCards("2 supported Intel Bluetooth cards present")
+
     devices = driver_check.parse_pnp_json(json.dumps([pnp(AX211_ID), pnp(BE200_ID)]))
     monkeypatch.setattr(link, "use_project_firmware_dir", lambda: None)
+    monkeypatch.setattr(card_mode, "present_card", several)
     monkeypatch.setattr(link.driver_check, "read_state",
                         lambda: driver_check.CardDriverState(driver_check.classify(devices), devices))
     monkeypatch.setattr(link, "open_transport", lambda name: pytest.fail("nothing may be opened"))

@@ -1,5 +1,7 @@
 import asyncio
+import sys
 import time
+import types
 
 import lc3
 import pytest
@@ -15,27 +17,28 @@ from leaudio import earbuds_info, le_audio, tone, unicast
 SETTING = {s.name: s for s in le_audio.BAP_LC3_SETTINGS}["48_5"]
 
 
-def add_virtual_earbud(device, location):
+def add_virtual_earbud(device, location, rates=(48000,),
+                       durations=bap.SupportedFrameDuration.DURATION_7500_US_SUPPORTED,
+                       octets=(75, 155), available=bap.ContextType.MEDIA | bap.ContextType.GAME):
+    """A virtual earbud; by default it takes what the AZ100 takes at 48 kHz, 7.5 ms."""
     device.cis_enabled = True
     device.add_service(
         PublishedAudioCapabilitiesService(
             supported_source_context=bap.ContextType.PROHIBITED,
-            supported_sink_context=bap.ContextType.MEDIA | bap.ContextType.GAME,
+            supported_sink_context=bap.ContextType.MEDIA | bap.ContextType.GAME | bap.ContextType.UNSPECIFIED,
             available_source_context=bap.ContextType.PROHIBITED,
-            available_sink_context=bap.ContextType.MEDIA | bap.ContextType.GAME,
+            available_sink_context=available,
             sink_pac=[
                 PacRecord(
                     coding_format=hci.CodingFormat(hci.CodecID.LC3),
                     codec_specific_capabilities=bap.CodecSpecificCapabilities(
                         supported_sampling_frequencies=bap.SupportedSamplingFrequency.from_hz(
-                            [48000]
+                            list(rates)
                         ),
-                        supported_frame_durations=(
-                            bap.SupportedFrameDuration.DURATION_7500_US_SUPPORTED
-                        ),
+                        supported_frame_durations=durations,
                         supported_audio_channel_count=[1],
-                        min_octets_per_codec_frame=75,
-                        max_octets_per_codec_frame=155,
+                        min_octets_per_codec_frame=octets[0],
+                        max_octets_per_codec_frame=octets[1],
                         supported_max_codec_frames_per_sdu=1,
                     ),
                 )
@@ -230,14 +233,76 @@ async def test_cig_pacer_does_not_wait_for_one_late_completion():
         pacer.send(b"1")
     queue.complete(0x60)  # left on time, right's completion is late
     started = time.perf_counter()
-    await group.wait_room()
+    assert await group.wait_room() == []
     assert time.perf_counter() - started < 0.04  # the grace, not the stall timeout
     assert group.late_sends == [0, 1] and group.stalls == 0
     for pacer in pacers:
         pacer.send(b"2")  # right now has two pending: one over its depth
     queue.complete(0x60)
-    await group.wait_room()  # no second extra SDU: waits for the stall timeout
-    assert group.late_sends == [0, 1] and group.stalls == 1
+    started = time.perf_counter()
+    assert await group.wait_room() == []  # a second late one does not hold up the left
+    assert time.perf_counter() - started < 0.04
+    assert group.late_sends == [0, 2] and group.stalls == 0
+
+
+async def test_a_loss_burst_on_one_earbud_does_not_hold_up_the_other():
+    """2026-12-09: bursts of unacknowledged SDUs on the right earbud (its
+    completions ~11 ms late) stalled both earbuds for the stall timeout once
+    the right had two pending; now the left goes on at its own pace, and the
+    right is skipped only when it is more than `lag_allowance` behind."""
+    queue = SharedIsoQueue()
+    left, right = SharedLink(queue, 0x60), SharedLink(queue, 0x61)
+    pacers = [unicast.CisPacer(link, depth=1, stall_timeout=1.0) for link in (left, right)]
+    group = unicast.CigPacer(pacers, stall_timeout=0.05, grace_s=0.002)
+    assert await group.wait_room() == []
+    for pacer in pacers:
+        pacer.send(b"0")
+    skips = []
+    for _ in range(6):  # the right earbud's completions do not come for six events
+        queue.complete(0x60)
+        started = time.perf_counter()
+        skip = await group.wait_room()
+        assert time.perf_counter() - started < 0.04  # the grace, never the stall timeout
+        skips.append(skip)
+        for index, pacer in enumerate(pacers):
+            if index not in skip:
+                pacer.send(b"x")
+    # Up to depth 1 + lag_allowance 2 pending the right gets its SDU late;
+    # beyond that it is left out, so it never piles up.
+    assert skips == [[], [], [], [1], [1], [1]]
+    assert pacers[1].pending() == 4
+    assert group.stalls == 0 and group.late_sends == [0, 3] and group.skipped == [0, 3]
+
+
+async def test_a_lagging_earbud_does_not_take_the_other_ones_iso_buffer():
+    """Bumble holds back SDUs beyond the card's ISO buffers, in order: a
+    lagging CIS's SDU written first would delay the other CIS's."""
+    queue = SharedIsoQueue()
+    queue.max_in_flight, queue._in_flight = 3, 0
+    left, right = SharedLink(queue, 0x60), SharedLink(queue, 0x61)
+    pacers = [unicast.CisPacer(link, depth=1, stall_timeout=1.0) for link in (right, left)]  # right first
+    group = unicast.CigPacer(pacers, stall_timeout=0.05, grace_s=0.002)
+    queue._connection_state[0x61].in_flight = 2  # right: two late completions
+    queue._in_flight = 2
+    assert await group.wait_room() == [0]  # one buffer left: it goes to the left earbud
+    assert group.skipped == [1, 0] and group.late_sends == [0, 0]
+    queue.max_in_flight = 8
+    assert await group.wait_room() == []  # room for both: the right gets its SDU late
+    assert group.late_sends == [1, 0]
+
+
+def test_sync_watch_counts_writes_the_pacer_left_out():
+    import types
+
+    from leaudio import play
+
+    session = types.SimpleNamespace(earbuds=[types.SimpleNamespace(cis_handle=0x60),
+                                             types.SimpleNamespace(cis_handle=0x61)], device=None)
+    watch = play.SyncWatch(session, 7.5)
+    watch.note_skip(1)  # the right earbud's SDU was left out once: one sequence number behind
+    t = 2_000_000
+    watch.check((200, t), (199, t))
+    assert watch.offset_us == 0 and watch.pending_skips == [0, 0]
 
 
 async def test_cig_pacer_without_grace_waits_for_both():
@@ -252,31 +317,58 @@ async def test_cig_pacer_without_grace_waits_for_both():
     assert group.stalls == 1 and group.late_sends == [0, 0]
 
 
-def fake_session(disable):
-    import types
+class FakeLink:
+    """An ACL link with the parts of Bumble's Connection that close_session uses."""
 
+    EVENT_DISCONNECTION = "disconnection"
+
+    def __init__(self, handle):
+        self.handle = handle
+        self.listeners = []
+
+    def on(self, event, handler):
+        self.listeners.append(handler)
+
+    def remove_listener(self, event, handler):
+        self.listeners.remove(handler)
+
+    def drop(self, device, reason=0x15):  # Bumble: the device's table first, then listeners
+        device.connections.pop(self.handle, None)
+        for handler in list(self.listeners):
+            handler(reason)
+
+
+def fake_session(disable, sides=("left",), release=None):
     class Ase:
+        def __init__(self, side):
+            self.side = side
+
         async def disable(self, _ase_id):
-            await disable()
+            await disable(self.side)
 
         async def release(self, _ase_id):
-            pass
+            if release is not None:
+                await release(self.side)
 
     async def send_sync_command(_command):
         return None
 
-    connection = types.SimpleNamespace(handle=1)
-    earbud = types.SimpleNamespace(connection=connection, ase=Ase(), sink_ase_id=1, side="left",
-                                   cis_link=None)
-    device = types.SimpleNamespace(connections={1: connection}, send_sync_command=send_sync_command)
-    return types.SimpleNamespace(earbuds=[earbud], device=device,
+    earbuds = []
+    connections = {}
+    for handle, side in enumerate(sides, 1):
+        connections[handle] = FakeLink(handle)
+        earbuds.append(types.SimpleNamespace(connection=connections[handle], ase=Ase(side), sink_ase_id=1,
+                                             side=side, cis_link=None))
+    device = types.SimpleNamespace(connections=connections, send_sync_command=send_sync_command,
+                                   host=types.SimpleNamespace(connections=dict(connections)))
+    return types.SimpleNamespace(earbuds=earbuds, device=device,
                                  parameters=types.SimpleNamespace(cig_id=1))
 
 
 async def test_close_session_survives_an_earbud_leaving_mid_request():
     loop = asyncio.get_running_loop()
 
-    async def disable():  # Bumble cancels the pending GATT request when the link drops
+    async def disable(_side):  # Bumble cancels the pending GATT request when the link drops
         future = loop.create_future()
         loop.call_soon(future.cancel)
         await future
@@ -286,7 +378,7 @@ async def test_close_session_survives_an_earbud_leaving_mid_request():
 
 
 async def test_close_session_still_stops_when_we_are_cancelled():
-    async def disable():
+    async def disable(_side):
         await asyncio.sleep(10)
 
     task = asyncio.ensure_future(unicast.close_session(fake_session(disable)))
@@ -303,7 +395,7 @@ async def test_close_session_still_stops_when_we_are_cancelled():
 async def test_earbuds_already_gone_are_not_asked_anything():
     called = []
 
-    async def disable():
+    async def disable(_side):
         called.append("disable")
 
     session = fake_session(disable)
@@ -437,18 +529,113 @@ def test_realtime_hints_are_undone_when_the_stream_ends():
     threshold = gc.get_threshold()
     kernel32 = unicast._kernel32() if sys.platform == "win32" else None
     priority = kernel32.GetPriorityClass(kernel32.GetCurrentProcess()) if kernel32 else None
-    unicast.realtime_hints()
+    thread_priority = kernel32.GetThreadPriority(kernel32.GetCurrentThread()) if kernel32 else None
+    done = unicast.realtime_hints()
     try:
         assert gc.get_freeze_count() > 0 and gc.get_threshold()[0] == 50_000
         assert unicast.realtime_hints() == {"gc": "already set"}  # a second call does not stack
         if kernel32:
             assert kernel32.GetPriorityClass(kernel32.GetCurrentProcess()) == 0x80  # HIGH
+            if done["mmcss"]:  # MMCSS runs the thread above HIGHEST (2): 25 - 13 = 12 measured
+                assert kernel32.GetThreadPriority(kernel32.GetCurrentThread()) > 2
     finally:
         unicast.end_realtime_hints()
     assert gc.get_freeze_count() == 0 and gc.get_threshold() == threshold
     if kernel32:
         assert kernel32.GetPriorityClass(kernel32.GetCurrentProcess()) == priority
+        assert kernel32.GetThreadPriority(kernel32.GetCurrentThread()) == thread_priority
     unicast.end_realtime_hints()  # nothing to undo: no error
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="MMCSS is Windows only")
+def test_usb_event_thread_takes_mmcss_only_while_streaming(monkeypatch):
+    """Registration works only from inside the thread: the wrapper around
+    the libusb event call does it there, and one boost serves every stream
+    of a card session (the wrapper stays on the context)."""
+    import threading
+    import types
+
+    calls = []
+    monkeypatch.setattr(unicast, "mmcss_begin", lambda: calls.append(("begin", threading.get_ident())) or 7)
+    monkeypatch.setattr(unicast, "mmcss_end", lambda handle: calls.append(("end", threading.get_ident(), handle)))
+
+    class Context:
+        interrupted = 0
+
+        def handleEvents(self):
+            return "events"
+
+        def interruptEventHandler(self):
+            self.interrupted += 1
+
+    context = Context()
+    transport = types.SimpleNamespace(context=context)
+
+    def event_thread_pass():
+        thread = threading.Thread(target=lambda: results.append((context.handleEvents(), threading.get_ident())))
+        thread.start()
+        thread.join()
+
+    results = []
+    boost = unicast.UsbThreadBoost.of(transport)
+    event_thread_pass()
+    assert calls == [] and results[-1][0] == "events"  # not streaming: nothing
+    boost.start()
+    event_thread_pass()
+    assert calls == [("begin", results[-1][1])]  # in the event thread, not ours
+    event_thread_pass()
+    assert len(calls) == 1  # once per stream
+    boost.stop()
+    assert context.interrupted == 1  # woken, so it reverts at once
+    event_thread_pass()
+    assert calls[-1] == ("end", results[-1][1], 7)
+    assert unicast.UsbThreadBoost.of(transport) is boost  # the next stream's
+    boost.start()
+    event_thread_pass()
+    assert calls[-1][0] == "begin" and boost.registered == 2
+    assert unicast.UsbThreadBoost.of(types.SimpleNamespace()).context is None  # no libusb: no-op
+
+
+async def test_a_stream_that_fails_to_start_undoes_the_realtime_hints():
+    """The hints used to be set before stream_live's try: an error in the
+    set-up after them left the process at HIGH priority with GC frozen."""
+    import gc
+    import types
+
+    from leaudio import capture, play
+
+    broken = types.SimpleNamespace(side="left", sides=["left"], cis_link=None, cis_handle=1)  # no CIS: CisPacer fails
+    session = types.SimpleNamespace(parameters=types.SimpleNamespace(setting=SETTING), earbuds=[broken],
+                                    transport=None)
+    reader = capture.FrameReader(capture.StereoRing(48000), 360, target_samples=720, hysteresis_samples=72)
+    args = types.SimpleNamespace(depth=1, gain_db=0.0, seconds=0, stats_every=30.0, cis_grace_ms=1.5)
+    with pytest.raises(AttributeError):
+        await play.stream_live(session, reader, args, {})
+    assert unicast._before_hints is None and gc.get_freeze_count() == 0
+
+
+def test_pacers_take_their_listeners_off_the_shared_queue():
+    """Bumble's ISO queue lives as long as the card session; the tray streams
+    many times on it (2026-12-06: 3 more listeners after every stream)."""
+    from bumble.host import DataPacketQueue
+
+    queue = DataPacketQueue(max_packet_size=251, max_in_flight=8, send=lambda packet: None)
+    links = [SharedLinkOn(queue, 0x60), SharedLinkOn(queue, 0x61)]
+    for _ in range(3):
+        pacers = [unicast.CisPacer(link, depth=1, stall_timeout=0.03) for link in links]
+        group = unicast.CigPacer(pacers, stall_timeout=0.03, grace_s=0.0015)
+        assert len(queue.listeners("flow")) == 3
+        group.close()
+        for pacer in pacers:
+            pacer.close()
+            pacer.close()  # twice is fine
+        assert queue.listeners("flow") == []
+
+
+class SharedLinkOn:
+    def __init__(self, queue, handle):
+        self.handle = handle
+        self.data_packet_queue = queue
 
 
 async def test_a_half_built_stream_is_cleaned_up(monkeypatch):
@@ -520,11 +707,177 @@ async def test_an_earbud_back_in_its_case_ends_the_stream_normally():
                                  trace=False, keep_periods=20)
     report = {}
     right = session.earbuds[1]
+    iso_queue = devices[0].host.iso_packet_queue  # one per card session: outlives the stream
+    listeners_before = len(iso_queue.listeners("flow"))
     asyncio.get_running_loop().call_later(0.3, lambda: asyncio.ensure_future(right.cis_link.disconnect()))
     await asyncio.wait_for(play.stream_live(session, reader, args, report, stop=asyncio.Event()), 10)
     assert report["cis_lost"] == ["right"]
+    assert len(iso_queue.listeners("flow")) == listeners_before  # the pacers took theirs off again
     assert right.cis_link.handle not in devices[0].cis_links
     started = time.monotonic()
     problems = await asyncio.wait_for(unicast.close_session(session), 10)
     assert time.monotonic() - started < 3, problems  # no 5 s wait for the gone CIS
     assert not any("right CIS disconnect" in p for p in problems), problems
+
+
+def lc3_record(rates, durations, low, high):
+    return {"codec": "LC3", "capabilities": {"sampling_frequencies_hz": rates, "frame_durations_us": durations,
+                                             "octets_per_frame": {"min": low, "max": high}}}
+
+
+def test_choose_setting_follows_the_headphones():
+    names = {s.name: s for s in le_audio.BAP_LC3_SETTINGS}
+    az100 = [lc3_record([16000, 24000, 32000, 48000], [7500, 10000], 30, 155)]
+    assert le_audio.choose_setting(names["48_5"], [az100, az100]) is names["48_5"]  # unchanged
+    assert le_audio.choose_setting(names["48_6"], [az100]) is names["48_6"]
+    # 10 ms frames only (7.5 ms is optional in BAP): 48 kHz kept, most octets that fit.
+    ten_ms = [lc3_record([48000], [10000], 40, 120)]
+    assert le_audio.choose_setting(names["48_5"], [ten_ms]).name == "48_4"
+    # 48 kHz 7.5 ms but at most 100 octets: same frame duration first.
+    small = [lc3_record([48000], [7500, 10000], 40, 100)]
+    assert le_audio.choose_setting(names["48_5"], [small]).name == "48_3"
+    assert le_audio.choose_setting(names["48_6"], [small]).name == "48_2"
+    # Only what BAP requires of every sink (16_2, 24_2): the higher rate.
+    mandatory = [lc3_record([16000, 24000], [10000], 40, 60)]
+    assert le_audio.choose_setting(names["48_5"], [mandatory]).name == "24_2"
+    # Both earbuds must take it: the setting they share.
+    assert le_audio.choose_setting(names["48_5"], [ten_ms, small]).name == "48_2"
+    assert le_audio.choose_setting(names["48_5"], [[lc3_record([48000], [10000], 20, 30)]]) is None
+    assert le_audio.describe_lc3(mandatory) == "LC3 16/24 kHz, 10 ms, 40-60 B, 1 ch"
+
+
+def test_choose_contexts_falls_back_to_unspecified():
+    media, unspecified = unicast.CONTEXTS["media"], unicast.CONTEXTS["unspecified"]
+    info = unicast.SinkInfo
+    assert unicast.choose_contexts(media, [info(available_contexts=0x0FFF)] * 2) == media  # the AZ100
+    assert unicast.choose_contexts(media, [info(available_contexts=unspecified)]) == unspecified
+    assert unicast.choose_contexts(media, [info(available_contexts=0x0FFF), info(available_contexts=0x0003)]) \
+        == unspecified
+    assert unicast.choose_contexts(media, [info(available_contexts=0x0002)]) == media  # no way round it
+    assert unicast.choose_contexts(media, [info(available_contexts=0), info()]) == media  # busy or unknown
+
+
+async def test_adapted_session_streams_what_the_headphones_take():
+    """Issue 3 (Vivo TWS 5 Pro: paired, no sound): headphones that do not
+    take 48_5 get the best setting they do take, and 48 kHz audio from
+    Windows is encoded to it (liblc3 downsamples)."""
+    import types
+
+    from leaudio import capture, play
+
+    devices = Devices(3)
+    devices[0].cis_enabled = True
+    for device, location in ((devices[1], bap.AudioLocation.FRONT_RIGHT), (devices[2], bap.AudioLocation.FRONT_LEFT)):
+        add_virtual_earbud(device, location, rates=(16000, 24000),
+                           durations=bap.SupportedFrameDuration.DURATION_10000_US_SUPPORTED, octets=(40, 60),
+                           available=bap.ContextType.UNSPECIFIED | bap.ContextType.GAME)
+    await devices.setup_connection()
+    devices[0].pairing_config_factory = earbuds_info.just_works_pairing
+    connections = [c for c in devices[0].connections.values() if c.peer_address != devices[0].random_address]
+    for connection in connections:
+        await asyncio.wait_for(connection.pair(), 10)
+    session = await asyncio.wait_for(unicast.open_session(
+        devices[0], connections, SETTING, presentation_delay_us=20000,
+        retransmission_number=2, max_transport_latency_ms=8, adapt=True), 30)
+    setting = session.parameters.setting
+    assert setting.name == "24_2" and session.parameters.contexts == unicast.CONTEXTS["unspecified"]
+    for earbud in session.earbuds:
+        configured = earbud.codec_configured["codec_configuration"]
+        assert configured["sampling_frequency_hz"] == 24000 and configured["frame_duration_us"] == 10000
+    pcm_rate = 48000  # what the tray captures from Windows
+    frame = pcm_rate * setting.frame_duration_us // 1_000_000
+    ring = capture.StereoRing(capacity_frames=pcm_rate)
+    reader = capture.FrameReader(ring, frame, target_samples=pcm_rate // 100, hysteresis_samples=pcm_rate // 1000)
+    written = [0]
+
+    async def feed(_now, _reader, _pacers):  # a 1 kHz tone, one frame of it per SDU interval
+        ring.write_interleaved(tone_frames(pcm_rate, written[0], frame), 2)
+        written[0] += frame
+
+    sent = {e.side: [] for e in session.earbuds}
+    for earbud in session.earbuds:
+        original = earbud.cis_link.write
+        earbud.cis_link.write = lambda sdu, out=sent[earbud.side], original=original: (
+            out.append(bytes(sdu)), original(sdu))[1]
+    # The virtual controller reports no ISO completions: one SDU per 40 ms stall timeout.
+    args = types.SimpleNamespace(depth=1, gain_db=0.0, seconds=0.5, stats_every=30.0, cis_grace_ms=1.5,
+                                 trace=False, keep_periods=20)
+    report = {}
+    await asyncio.wait_for(play.stream_live(session, reader, args, report, on_tick=feed, stop=asyncio.Event()), 10)
+    await asyncio.wait_for(unicast.close_session(session), 10)
+    assert all(len(sdus) >= 8 for sdus in sent.values()), {k: len(v) for k, v in sent.items()}
+    assert {len(sdu) for sdus in sent.values() for sdu in sdus} == {60}
+    # The SDUs are 24 kHz LC3 (240 samples each) and carry the tone.
+    decoder = lc3.Decoder(10000, 24000, 1)
+    decoded = [decoder.decode(sdu) for sdu in sent["left"]]
+    assert {len(d) for d in decoded} == {240}
+    assert max(abs(x) for d in decoded[-5:] for x in d) > 0.2
+
+
+def tone_frames(rate, start, count):
+    import math
+    from array import array
+
+    samples = array("f")
+    for n in range(start, start + count):
+        value = 0.3 * math.sin(2 * math.pi * 1000 * n / rate)
+        samples.extend((value, value))
+    return samples
+
+
+async def test_an_earbud_that_does_not_answer_ends_the_setup_soon(monkeypatch):
+    """2026-12-10: after a failed connection the earbuds' GATT answers went
+    astray ("unexpected response, there is no pending request") and the setup
+    waited 30 s for timeouts. Silence now ends it after MTU_TIMEOUT_S."""
+    from bumble import att
+    from bumble.device import Peer
+
+    monkeypatch.setattr(unicast, "MTU_TIMEOUT_S", 0.05)
+    connection = types.SimpleNamespace(gatt_client=None, peer_address="AA:AA:AA:AA:AA:01/P")
+
+    async def silent(self, mtu):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(Peer, "request_mtu", silent)
+    with pytest.raises(unicast.NoAnswer, match="did not answer the MTU request"):
+        await asyncio.wait_for(unicast.prepare_earbud(connection), 2)
+
+    # An earbud that answers with an error goes on to discovery, as before.
+    async def refuses(self, mtu):
+        raise att.ATT_Error(att.ErrorCode.REQUEST_NOT_SUPPORTED)
+
+    class Discovered(Exception):
+        pass
+
+    async def discover(self, uuids=()):
+        raise Discovered()
+
+    monkeypatch.setattr(Peer, "request_mtu", refuses)
+    monkeypatch.setattr(Peer, "discover_services", discover)
+    with pytest.raises(Discovered):
+        await unicast.prepare_earbud(connection)
+
+
+async def test_earbuds_that_leave_while_the_stream_closes_cost_no_timeouts():
+    """2026-12-11 14:16:51: both earbuds went into the case as the stream
+    ended; three requests to links that had just gone ("connection 0x0801
+    not found") waited 5 s each before the tray went back to waiting."""
+    asked = []
+
+    async def disable(side):
+        asked.append(f"{side} disable")
+        if side == "left":  # its link ends while we wait; the answer never comes
+            asyncio.get_running_loop().call_later(0.02, session.earbuds[0].connection.drop, session.device)
+            # The right one's link is gone in Bumble's host already (it only
+            # warns "not found" for what is sent there), not yet in the device.
+            session.device.host.connections.pop(2)
+        await asyncio.Event().wait()
+
+    async def release(side):
+        asked.append(f"{side} release")
+
+    session = fake_session(disable, sides=("left", "right"), release=release)
+    problems = await asyncio.wait_for(unicast.close_session(session), 1)
+    assert asked == ["left disable"]
+    assert problems == ["left disable: the link ended (earbud left)"]
+    assert all(not e.connection.listeners for e in session.earbuds)

@@ -54,8 +54,16 @@ class CompletionTracer:
                 original_out(transfer)
 
             sink.transfer_callback = transfer_callback
-        for pacer in pacers:
-            pacer.queue.on("flow", lambda: self.flow.append(clock()))
+        self._queues = list({id(p.queue): p.queue for p in pacers}.values())
+        self._on_flow = lambda: self.flow.append(clock())
+        for queue in self._queues:
+            queue.on("flow", self._on_flow)
+
+    def close(self) -> None:
+        """Stop listening to the ISO queue (it outlives the stream)."""
+        for queue in self._queues:
+            queue.remove_listener("flow", self._on_flow)
+        self._queues = []
 
     def sent(self, at: float) -> None:
         self.sends.append(at)

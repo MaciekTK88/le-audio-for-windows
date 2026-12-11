@@ -73,6 +73,35 @@ def default_outputs() -> dict[int, str]:
     return result
 
 
+AUDIBLE = 1e-4  # peak level (-80 dBFS) from which an output counts as playing
+
+
+def playing(device_id: str | None = None) -> bool:
+    """Whether sound plays right now on the default output or on `device_id`
+    (Windows' level meter, about 1 ms per output). An app that only holds an
+    output open and renders silence does not count.
+
+    QueryInterface, not ctypes.cast: a cast comtypes pointer takes no COM
+    reference of its own but still releases one when it is freed, so the
+    meter was released twice; the garbage collector's later Release then
+    crashed the tray (access violation, 2026-12-10)."""
+    from comtypes import CLSCTX_ALL
+    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+
+    enumerator = AudioUtilities.GetDeviceEnumerator()
+    endpoints = [lambda: enumerator.GetDefaultAudioEndpoint(0, 1)]
+    if device_id is not None:
+        endpoints.append(lambda: enumerator.GetDevice(device_id))
+    for endpoint in endpoints:
+        try:
+            interface = endpoint().Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None)
+            if interface.QueryInterface(IAudioMeterInformation).GetPeakValue() >= AUDIBLE:
+                return True
+        except Exception as error:  # noqa: BLE001 - no default output, or it just went away
+            logger.debug("no level from an output: %r", error)
+    return False
+
+
 def set_default(device_id: str, roles: tuple[int, ...] = ROLES) -> None:
     import comtypes
     from pycaw.api.policyconfig import IPolicyConfig

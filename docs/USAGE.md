@@ -91,10 +91,18 @@ that shows up is used.
   before running `leaudio-play`, `leaudio-latency` or other tools on the card.
 - While the earbuds are out of the case the stream runs, even in silence
   (instant sound for games); that uses the earbuds' battery like playing.
+- **Listening on your phone while the app runs:** when the headphones drop the
+  connection twice in a row within a few minutes, the app leaves them alone
+  (before, they said "connected" again and again). It connects again when
+  this PC plays sound, or at once with *Reconnect headphones*.
 - Latency is the same as `leaudio-play` (about 9 ms more than wired headphones
   on this PC, `FINDINGS.md`).
 - Windows' own Bluetooth stays off while the card is on WinUSB (`ROLLBACK.md`
   for the way back).
+- **No sound although the tray says *Streaming*:** put both earbuds into the
+  case, close the lid for about 10 seconds and take them out again. Seen once
+  (2026-12-07): the earbuds took the audio but played nothing, through
+  reconnects and app restarts, until they had been in the case.
 
 | Red status | What to do |
 |---|---|
