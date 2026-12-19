@@ -50,6 +50,10 @@ class LostBond(SetupError):
 class PeerLeft(Exception):
     """The link dropped while connecting (back into the case, out of range)."""
 
+    def __init__(self, message: str, reason: int | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 class Unsupported(SetupError):
     """The headphones take no LC3 setting this app can send."""
@@ -280,12 +284,22 @@ async def connect_member(
 
     connection.on(connection.EVENT_DISCONNECTION, on_disconnection)
     try:
-        await asyncio.wait_for(connection.encrypt(), 20)
+        await asyncio.wait_for(unless_aborted(interrupt, connection.encrypt()), 20)
     except hci.HCI_Error as error:
         await disconnect_quietly(connection)
         if error.error_code in LOST_BOND_ERRORS:
             raise LostBond(member, hci.HCI_Constant.error_name(error.error_code)) from error
+        if error.error_code in (
+            hci.HCI_CONNECTION_TIMEOUT_ERROR,
+            hci.HCI_REMOTE_USER_TERMINATED_CONNECTION_ERROR,
+            hci.HCI_REMOTE_DEVICE_TERMINATED_CONNECTION_DUE_TO_LOW_RESOURCES_ERROR,
+            hci.HCI_REMOTE_DEVICE_TERMINATED_CONNECTION_DUE_TO_POWER_OFF_ERROR,
+        ):
+            raise PeerLeft(f"{member} failed while encrypting: {error}", error.error_code) from error
         raise
+    except (TimeoutError, core.TimeoutError) as error:
+        await disconnect_quietly(connection)
+        raise PeerLeft(f"{member} timed out while encrypting") from error
     except asyncio.CancelledError:
         # Bumble cancels the encryption when the link drops (cancel_on_disconnection).
         await disconnect_quietly(connection)
@@ -293,7 +307,7 @@ async def connect_member(
             raise
         if reasons and reasons[0] in LOST_BOND_ERRORS:
             raise LostBond(member, hci.HCI_Constant.error_name(reasons[0])) from None
-        raise PeerLeft(f"{member} disconnected while encrypting") from None
+        raise PeerLeft(f"{member} disconnected while encrypting", reasons[0] if reasons else None) from None
     except BaseException:
         await disconnect_quietly(connection)
         raise

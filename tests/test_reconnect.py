@@ -108,8 +108,26 @@ async def test_refused_keys_and_missing_bonds_are_lost_bonds():
     async def other(connection):
         raise hci.HCI_Error(hci.HCI_CONNECTION_TIMEOUT_ERROR)
 
-    with pytest.raises(hci.HCI_Error):  # not a lost bond: tried again later
+    with pytest.raises(link.PeerLeft) as dropped:
         await connect_with(other)
+    assert dropped.value.reason == hci.HCI_CONNECTION_TIMEOUT_ERROR
+
+
+async def test_release_during_encryption_frees_the_link_promptly():
+    interrupt = asyncio.Event()
+
+    async def encrypt(connection):
+        interrupt.set()
+        await asyncio.Event().wait()
+
+    connection = FakeConnection(encrypt=encrypt)
+
+    async def connect(device, address, timeout):
+        return connection
+
+    with pytest.raises(link.SetupAborted):
+        await asyncio.wait_for(link.connect_member(FakeDevice(connect), LEFT, interrupt=interrupt), 2)
+    assert connection.disconnected
 
 
 async def test_a_link_that_drops_while_encrypting_is_not_a_card_error():
@@ -178,7 +196,12 @@ async def test_other_refusals_are_tried_again(monkeypatch, tmp_path):
 
     monkeypatch.setattr(link, "connect_member", connect_member)
     svc = new_service(tmp_path)
-    connections = await asyncio.wait_for(svc._wait_for_earbuds(device, [headphones.Headphones("Set", [LEFT])]), 5)
+    saved = [headphones.Headphones("Set", [LEFT])]
+    # A connection dropped while encrypting can already trigger a spoken
+    # "connected". End this round and let the service apply its hold.
+    assert await asyncio.wait_for(svc._wait_for_earbuds(device, saved), 5) == []
+    assert attempts == [LEFT] * 3 and svc._short_links == 1
+    connections = await asyncio.wait_for(svc._wait_for_earbuds(device, saved), 5)
     assert len(connections) == 1 and attempts == [LEFT] * 4
 
 
@@ -402,17 +425,76 @@ async def test_earbuds_in_use_by_a_phone_are_left_alone_while_the_pc_is_silent(m
     svc = phone.svc
     card = asyncio.ensure_future(svc._serve_card(None, None))
     await asyncio.sleep(0.6)
-    assert phone.rounds == 2  # the first one, and one more try
+    assert phone.rounds == 1
     assert svc.status.state == "waiting" and "Reconnect headphones" in svc.status.text
-    svc.request_reconnect()  # the user wants them now: two tries again
+    svc.request_reconnect()  # one explicit attempt
     await asyncio.sleep(0.6)
-    assert phone.rounds == 4
-    phone.sound = True  # something plays on the PC: worth trying, but less and less often
-    await asyncio.sleep(1.0)
-    assert phone.rounds == 7 and svc._short_links == 5
+    assert phone.rounds == 2
+    phone.sound = True
+    await asyncio.sleep(0.6)
+    assert phone.rounds == 3 and svc._short_links == 2  # continuous sound cannot keep retrying
+    phone.sound = False
+    await asyncio.sleep(0.3)
+    phone.sound = True
+    await asyncio.sleep(0.3)
+    assert phone.rounds == 4 and svc._short_links == 3
     assert not card.done()  # not the card's fault: no restart
     svc.request_stop()
     await asyncio.wait_for(card, 2)
+
+
+async def test_release_for_phone_stops_a_stream_and_blocks_pc_sound_until_reconnect(monkeypatch, tmp_path):
+    phone = PhoneInUse(monkeypatch, tmp_path)
+    svc = phone.svc
+    phone.sound = True
+    monkeypatch.setattr(service.capture, "LoopbackCapture", StartingCapture)
+    monkeypatch.setattr(link, "streaming", streaming_with(svc._options().setting))
+    monkeypatch.setattr(service.audio_output, "effects_warning", lambda name: None)
+    svc.config.auto_switch = False
+    started = asyncio.Event()
+    released = asyncio.Event()
+    svc.on_status = lambda status: released.set() if "Released for phone" in status.text else None
+
+    async def stream(session, reader, args, report, source, stop):
+        started.set()
+        await stop.wait()
+
+    monkeypatch.setattr(service.play, "stream_live", stream)
+    card = asyncio.create_task(svc._serve_card(None, None))
+    await asyncio.wait_for(started.wait(), 2)
+    svc.release_for_phone()
+    await asyncio.wait_for(released.wait(), 2)
+    started.clear()
+    await asyncio.sleep(0.2)
+    assert phone.rounds == 1 and not svc._streaming and not svc._listening()
+    svc.request_reconnect()
+    await asyncio.wait_for(started.wait(), 2)
+    assert phone.rounds == 2 and svc._listening()
+    svc.request_stop()
+    await asyncio.wait_for(card, 2)
+
+
+async def test_startup_cis_timeout_reopens_card_without_bypassing_hold(monkeypatch, tmp_path):
+    phone = PhoneInUse(monkeypatch, tmp_path)
+    svc = phone.svc
+    monkeypatch.setattr(service.capture, "LoopbackCapture", StartingCapture)
+    monkeypatch.setattr(link, "streaming", streaming_with(svc._options().setting))
+    monkeypatch.setattr(service.audio_output, "effects_warning", lambda name: None)
+    svc.config.auto_switch = False
+
+    async def timeout(session, reader, args, report, source, stop):
+        report["cis_lost"] = ["right"]
+        report["cis_reasons"] = [hci.HCI_CONNECTION_TIMEOUT_ERROR]
+
+    monkeypatch.setattr(service.play, "stream_live", timeout)
+    await asyncio.wait_for(svc._serve_card(None, None), 2)
+    assert svc._short_links == 1
+    next_card = asyncio.create_task(svc._serve_card(None, None))
+    await asyncio.sleep(0.2)
+    assert not next_card.done() and phone.rounds == 1
+    svc.request_reconnect()
+    await asyncio.wait_for(next_card, 2)
+    assert phone.rounds == 2
 
 
 async def test_a_notification_sound_does_not_end_the_hold(monkeypatch, tmp_path):
@@ -444,6 +526,9 @@ async def test_which_links_count_as_short(tmp_path):
     svc._count_link(5, [], lost=True)
     svc._count_link(3600, [hci.HCI_CONNECTION_TIMEOUT_ERROR], lost=True)  # it worked; then out of range
     assert svc._short_links == 0
+    svc._count_link(3600, [LOW_RESOURCES], lost=True)  # a phone can take over after a long stream
+    assert svc._short_links == 1
+    svc._count_link(3600, [POWER_OFF], lost=True)
     svc._stop.set()
     svc._count_link(5, [], lost=True)  # quitting
     assert svc._short_links == 0
@@ -476,9 +561,28 @@ async def test_links_that_end_before_the_stream_count_too(monkeypatch, tmp_path)
     assert svc._short_links == 2
 
 
+async def test_a_partial_handoff_releases_the_remaining_member(monkeypatch, tmp_path):
+    svc = new_service(tmp_path)
+    buds = [headphones.Headphones("Buds", [LEFT, RIGHT])]
+    first, second = FakeConnection(1), FakeConnection(1)  # reused controller handle
+    device = types.SimpleNamespace(connections={})
+
+    async def connect(device, member, timeout, interrupt):
+        if member == LEFT:
+            device.connections[1] = first
+            return first
+        first.emit(first.EVENT_DISCONNECTION, LOW_RESOURCES)
+        device.connections[1] = second
+        return second
+
+    monkeypatch.setattr(link, "connect_member", connect)
+    assert await svc._wait_for_earbuds(device, buds) == []
+    assert svc._short_links == 1 and second.disconnected and not first.disconnected
+
+
 def test_the_hold_status_fits_the_tray_tooltip():
-    for needs_sound in (False, True):
-        text = service.hold_text("Technics EAH-AZ100", needs_sound)
+    for needs_restart in (False, True):
+        text = service.hold_text("Technics EAH-AZ100", needs_restart)
         assert "phone" in text and len(f"LE Audio: {text}") <= 127  # tray.on_status
 
 

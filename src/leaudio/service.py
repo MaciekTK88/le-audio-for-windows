@@ -49,12 +49,10 @@ EARBUD_ENDED = frozenset({
 # (or at the edge of the radio range) our links end within seconds, and
 # connecting again at once made them say it every 13-20 s for half an hour
 # (2026-12-10). So after links that ended quickly the service holds off
-# (_hold_off): one more try soon, then only while this PC plays sound, with
-# longer and longer gaps.
+# (_hold_off): one retry with sustained PC sound, then wait for new playback.
 SHORT_LINK_S = 180.0  # a stream that ended sooner than this counts as "quickly"
-QUIET_RETRIES = 1  # tries again without sound playing on the PC
+STARTUP_TIMEOUT_S = 5.0  # a CIS that times out almost as soon as it starts
 RETRY_AFTER_S = (5.0, 10.0, 30.0, 60.0, 300.0)  # after the 1st, 2nd, ... and every later one in a row
-MAX_DROPS = 3  # links that drop while encrypting, before giving up the round
 HOLD_POLL_S = 1.0  # looking for sound: playing in 3 of the last 5 looks (not a notification)
 PCM_RATE = 48000  # what we capture from Windows, whatever LC3 rate the headphones take
 UNSUPPORTED_PAUSE_S = 120.0  # headphones that take nothing we can send: each try is a "connected"
@@ -69,11 +67,10 @@ class EarbudRefused(Exception):
         self.reasons = reasons
 
 
-def hold_text(name: str, needs_sound: bool) -> str:
+def hold_text(name: str, needs_restart: bool) -> str:
     """The tray status while holding off: why, and how to connect now."""
-    if needs_sound:
-        return f"{name}: busy with a phone? Connects when this PC plays sound, or now: Reconnect headphones"
-    return f"{name}: the connection ended quickly (busy with a phone?), trying once more"
+    action = "Pause and resume PC audio" if needs_restart else "Play audio on this PC"
+    return f"{name}: busy with a phone? {action} or choose Reconnect headphones"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -93,7 +90,9 @@ class AudioMode:
 # than 7.5 ms ones at the same bitrate.
 AUDIO_MODES = {
     "low_latency": AudioMode("Low latency (games)", "48_5", 2, 8, 1, 15.0),
-    "balanced": AudioMode("Balanced (fewer dropouts, +8 ms)", "48_5", None, None, 1, 15.0),
+    # Keep one more stereo frame ready so a late USB write on the second
+    # CIS has an interval of slack before it misses the radio event.
+    "balanced": AudioMode("Balanced (fewer dropouts, +15 ms)", "48_5", None, None, 2, 15.0),
     # Not "better quality": the AZ100 takes at most 155 B per 10 ms (124 kbps per
     # channel), the same bitrate as 48_5. What this buys is fewer dropouts.
     "stable": AudioMode("Most stable (music, +25 ms)", "48_6", None, None, 2, 20.0),
@@ -164,6 +163,7 @@ class Service:
         # Links in a row that ended quickly (_count_link); kept when the card
         # restarts, forgotten when the user does something in the tray.
         self._short_links = 0
+        self.released_for_phone = False
 
     # Called from the tray thread.
     def request_stop(self) -> None:
@@ -173,7 +173,15 @@ class Service:
         """End the stream and connect again now, also while holding off; also
         ends a pause, e.g. the wait after "firmware missing" once the setup
         guide has downloaded it."""
-        self._call(self._release)
+        self._call(lambda: self._do_phone_release(False))
+
+    def release_for_phone(self) -> None:
+        """Disconnect and suspend automatic connections until Reconnect."""
+        self._call(lambda: self._do_phone_release(True))
+
+    def _do_phone_release(self, released: bool) -> None:
+        self.released_for_phone = released
+        self._release()
 
     def set_auto_switch(self, enabled: bool) -> None:
         self._call(lambda: self._do_auto_switch(enabled))
@@ -232,6 +240,7 @@ class Service:
             self._wake.set()
 
     def _do_start_pairing(self) -> None:
+        self.released_for_phone = False
         self._pairing_wanted = True
         self.pairing_state = pairing.PairingState(phase="starting", message="Starting...")
         if not self.config.bluetooth_on:
@@ -271,7 +280,7 @@ class Service:
 
     def _listening(self) -> bool:
         """Whether to look for and stream to saved headphones (not while pairing)."""
-        return self._active() and not self._pairing_wanted
+        return self._active() and not self._pairing_wanted and not self.released_for_phone
 
     def _do_audio_mode(self, mode: str) -> None:
         if mode in AUDIO_MODES and mode != self.config.audio_mode:
@@ -281,6 +290,7 @@ class Service:
                 self._session_stop.set()  # the next stream uses the new mode (_serve_card)
 
     def _do_bluetooth(self, on: bool) -> None:
+        self.released_for_phone = False
         if on != self.config.bluetooth_on:
             logger.info("Bluetooth turned %s from the tray menu", "on" if on else "off")
         self.config.bluetooth_on = on
@@ -442,6 +452,8 @@ class Service:
         if mode == "le" and not self.config.bluetooth_on:
             self.config.bluetooth_on = True  # switching to LE Audio means "use it"
             self._save()
+        if mode == "le":
+            self.released_for_phone = False
 
     def _restore_output(self) -> str:
         message = self.switch.restore()
@@ -485,6 +497,10 @@ class Service:
             if self._pairing_wanted:
                 await self._run_pairing(device)
                 continue
+            if self.released_for_phone:
+                self._set("waiting", "Released for phone. Choose Reconnect headphones to use this PC.")
+                await self._pause(60)
+                continue
             saved = headphones.load(self.state_dir)
             if not saved:
                 self._set("setup", "No headphones paired yet: tray menu > Pair new headphones")
@@ -516,7 +532,12 @@ class Service:
                 # The audio mode as it is now: one picked in the tray menu
                 # while the card is loaded applies to the next stream whole
                 # (LC3 setting and QoS too, not only depth and buffer).
-                await self._stream(transport, device, connections, self._options())
+                if await self._stream(transport, device, connections, self._options()):
+                    # The same CIS timed out a second into nine successive
+                    # streams until the tray was restarted. Reopen the card
+                    # session once here, keeping the hold across the restart.
+                    logger.info("CIS timed out at startup, reopening the card session")
+                    return
                 failures = 0
             except link.Unsupported as error:  # the headphones, not the card: retrying changes little
                 name = self.current.name if self.current else "The headphones"
@@ -547,8 +568,14 @@ class Service:
         """A link to the headphones ended after `lasted_s` of streaming: does
         it look like they are in use elsewhere (or out of range)?"""
         power_off = hci.HCI_REMOTE_DEVICE_TERMINATED_CONNECTION_DUE_TO_POWER_OFF_ERROR in reasons
-        if power_off or lasted_s >= SHORT_LINK_S:  # put away, or it worked
+        remote = hci.HCI_REMOTE_USER_TERMINATED_CONNECTION_ERROR in reasons or (
+            hci.HCI_REMOTE_DEVICE_TERMINATED_CONNECTION_DUE_TO_LOW_RESOURCES_ERROR in reasons
+        )
+        if power_off:
             self._short_links = 0
+        elif lasted_s >= SHORT_LINK_S:
+            # A deliberate handoff can also end a long listening session.
+            self._short_links = int(remote and lost and self._listening())
         elif lost and self._listening():
             self._short_links += 1
 
@@ -557,19 +584,21 @@ class Service:
         again, or until the user asks for it (_release)."""
         count = self._short_links
         wait = RETRY_AFTER_S[min(count, len(RETRY_AFTER_S)) - 1]
-        needs_sound = count > QUIET_RETRIES
+        needs_restart = count > 1
         name = self.current.name if self.current else "Headphones"
-        logger.info("%d short links in a row: next try in %.0f s%s", count, wait,
-                    " or later, when this PC plays sound" if needs_sound else "")
-        self._set("waiting", hold_text(name, needs_sound))
+        logger.info("%d dropped links: waiting at least %.0f s for %s", count, wait,
+                    "new PC playback" if needs_restart else "PC audio")
+        self._set("waiting", hold_text(name, needs_restart))
         target = audio_output.find_output(self.config.device)
         target_id = target["id"] if target else None
         heard: collections.deque[bool] = collections.deque(maxlen=5)
         started = time.monotonic()
         while self._listening() and self._short_links == count:
-            if needs_sound:
-                heard.append(audio_output.playing(target_id))
-            if time.monotonic() - started >= wait and (not needs_sound or sum(heard) >= 3):
+            heard.append(audio_output.playing(target_id))
+            if needs_restart and len(heard) == heard.maxlen and not any(heard):
+                needs_restart = False  # continuous background sound must not loop
+                self._set("waiting", hold_text(name, False))
+            if not needs_restart and time.monotonic() - started >= wait and sum(heard) >= 3 and heard[-1]:
                 logger.info("holding off is over: connecting again")
                 return
             await self._pause(HOLD_POLL_S)
@@ -584,8 +613,8 @@ class Service:
         ended: list[int] = []  # why links connected here ended meanwhile (HCI reasons)
         first_at: float | None = None
         chosen: headphones.Headphones | None = None
-        drops = 0
-        while self._listening():
+        dropped = False
+        while self._listening() and not dropped and not ended:
             candidates = chosen.members if chosen else [m for h in saved for m in h.members]
             for member in candidates:
                 if member in connected or self._is_refused(member) or not self._listening():
@@ -597,10 +626,14 @@ class Service:
                 try:
                     connection = await link.connect_member(device, member, timeout=CONNECT_TRY_S,
                                                            interrupt=self._wake)
+                except link.SetupAborted:  # tray request during encryption
+                    break
                 except link.PeerLeft as error:  # gone again
                     logger.info("%s", error)
-                    drops += 1
-                    continue
+                    if error.reason is not None:
+                        ended.append(error.reason)
+                    dropped = True
+                    break
                 except (core.TimeoutError, core.ConnectionError, asyncio.TimeoutError):
                     continue  # still in the case / off
                 except link.LostBond as error:
@@ -619,8 +652,6 @@ class Service:
                 first_at = first_at or time.monotonic()
                 self._set("connecting", f"{chosen.name}: connected {len(connected)} of {len(chosen.members)}")
                 break  # look at the chosen set's other members next
-            if drops >= MAX_DROPS and not connected:
-                break  # each of these was a "connected" in the user's ears
             done = chosen is not None and all(m in connected or self._is_refused(m) for m in chosen.members)
             late = first_at is not None and time.monotonic() - first_at > SECOND_EARBUD_S
             if done or late:
@@ -628,22 +659,23 @@ class Service:
             if not any(not self._is_refused(m) for h in saved for m in h.members):
                 break  # all of them refused our keys: _serve_card says so
         # One may have dropped again (back into the case) while we waited.
-        alive = [c for c in connected.values() if c.handle in device.connections]
+        alive = [c for c in connected.values() if device.connections.get(c.handle) is c]
         for connection in connected.values():
             connection.remove_listener(connection.EVENT_DISCONNECTION, ended.append)
-        if not self._listening():
+        if not self._listening() or dropped or ended or len(alive) != len(connected):
+            # A member that connected then dropped is different from one
+            # still in its case. Do not start a partial stream mid-handoff.
+            if self._listening():
+                self._count_link(0.0, [int(r) for r in ended], lost=True)
             for connection in alive:
                 await link.disconnect_quietly(connection)
             return []
-        if not alive and (connected or drops >= MAX_DROPS):
-            # One earbud into the case after the other (0x15) is not "busy
-            # elsewhere": it resets the count (2026-12-10, user's log).
-            self._count_link(0.0, [int(r) for r in ended], lost=True)
         return alive
 
     async def _stream(
         self, transport: Any, device: Device, connections: list[Connection], options: link.LinkOptions
-    ) -> None:
+    ) -> bool:
+        """Stream until stopped. Return True if a startup timeout warrants a fresh card session."""
         assert self._stop is not None
         mode = self.audio_mode  # the same mode as `options` (_serve_card): no await in between
         rate = PCM_RATE  # captured from Windows; LC3 downsamples for headphones that take less
@@ -718,6 +750,8 @@ class Service:
                 else:
                     self._set("streaming", f"Streaming to {earbuds}")
                 await play.stream_live(session, reader, args, report, source, stop=stop)
+                return (time.monotonic() - streaming_since < STARTUP_TIMEOUT_S
+                        and hci.HCI_CONNECTION_TIMEOUT_ERROR in report.get("cis_reasons", []))
         except (Exception, asyncio.CancelledError) as error:
             # Bumble cancels the pending GATT request of a link that drops:
             # that CancelledError (or the error a later step gets) is the
@@ -727,7 +761,7 @@ class Service:
             requested = isinstance(error, link.SetupAborted) and not dropped  # a request from the tray
             failed = not ours and not requested and not isinstance(error, link.SetupError)
             if requested:
-                return
+                return False
             if ended and not self._streaming and failed:
                 raise EarbudRefused(ended) from error
             raise
@@ -737,7 +771,7 @@ class Service:
             self._streaming = False
             self._session_stop = None
             lasted = time.monotonic() - streaming_since if streaming_since is not None else 0.0
-            self._count_link(lasted, [int(r) for r in dropped],
+            self._count_link(lasted, [int(r) for r in dropped] + report.get("cis_reasons", []),
                              lost=failed or bool(dropped or report.get("cis_lost")))
             source.stop()
             if self.config.auto_switch or self.switch.saved:

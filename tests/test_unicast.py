@@ -236,6 +236,7 @@ async def test_cig_pacer_does_not_wait_for_one_late_completion():
     assert await group.wait_room() == []
     assert time.perf_counter() - started < 0.04  # the grace, not the stall timeout
     assert group.late_sends == [0, 1] and group.stalls == 0
+    assert group.one_frame_late == 1
     for pacer in pacers:
         pacer.send(b"2")  # right now has two pending: one over its depth
     queue.complete(0x60)
@@ -243,6 +244,7 @@ async def test_cig_pacer_does_not_wait_for_one_late_completion():
     assert await group.wait_room() == []  # a second late one does not hold up the left
     assert time.perf_counter() - started < 0.04
     assert group.late_sends == [0, 2] and group.stalls == 0
+    assert group.one_frame_late is None  # growing backlog, not a steady offset
 
 
 async def test_a_loss_burst_on_one_earbud_does_not_hold_up_the_other():
@@ -414,14 +416,91 @@ def test_stream_offset_between_the_earbuds():
     assert unicast.stream_offset_us((0, 5000), (0xFFFF, 0xFFFFFFFF - 2499), 7500) == 0  # both counters wrap
 
 
-def test_sync_watch_skips_on_the_lagging_earbud_after_two_readings():
-    import types
-
+def sync_watch():
     from leaudio import play
 
     session = types.SimpleNamespace(earbuds=[types.SimpleNamespace(cis_handle=0x60),
                                              types.SimpleNamespace(cis_handle=0x61)], device=None)
-    watch = play.SyncWatch(session, 7.5)
+    return play.SyncWatch(session, 7.5)
+
+
+def test_sync_watch_requires_fresh_consistent_offsets():
+    watch = sync_watch()
+    watch.check((99, 1000000), (100, 1000000))
+    watch.check((200, 1750000), (199, 1750000))  # now the opposite ear
+    watch.check((200, 1750000), (199, 1750000))  # duplicate
+    watch.check((300, 2500000), (299, 2500000))
+    watch.check(None, (399, 3250000))  # read failed
+    watch.check((500, 4000000), (499, 4000000))
+    watch.check((600, 4750000), (598, 4750000))  # different magnitude
+    assert watch.realigns == 0
+    watch.check((700, 5500000), (698, 5500000))
+    assert watch.pending_skips == [0, 1]  # drain one, then remeasure
+
+
+def test_sync_watch_rejects_counter_jumps_but_handles_rollover():
+    watch = sync_watch()
+    for i in range(3):
+        watch.check((i, 7500 * i), (1000 + i, 7500 * i))
+    assert watch.pending_skips == [0, 0]
+    watch = sync_watch()
+    watch.check((65534, 0xFFFFFFFF - 7499), (65535, 0xFFFFFFFF - 7499))
+    watch.check((0, 7500), (1, 7500))
+    assert watch.pending_skips == [1, 0]
+
+
+@pytest.mark.parametrize("lagging,depth", [(0, 1), (1, 2)])
+async def test_frozen_tx_sync_drains_a_persistent_extra_frame(monkeypatch, lagging, depth):
+    queue = SharedIsoQueue()
+    pacers = [unicast.CisPacer(SharedLink(queue, handle), depth, 1.0) for handle in (0x60, 0x61)]
+    group = unicast.CigPacer(pacers, stall_timeout=0.1, grace_s=0.0)
+    watch = sync_watch()
+    for i, pacer in enumerate(pacers):
+        for _ in range(depth + int(i == lagging)):
+            pacer.send(b"queued")
+
+    async def quality(device, handle):
+        assert handle == pacers[lagging].link.handle
+        return {"tx_unacked_packets": 20, "tx_flushed_packets": 3}
+
+    monkeypatch.setattr(unicast, "read_link_quality", quality)
+    for n in range(120):
+        if n % 30 == 0:
+            watch.check((0, 0), (0, 0))  # frozen, previously reported as perfect sync
+            await watch.check_backlog()
+        for pacer in pacers:
+            queue.complete(pacer.link.handle)
+        assert await group.wait_room() == []
+        watch.observe_queue(group.one_frame_late)
+        for i, pacer in enumerate(pacers):
+            if not watch.take_skip(i):
+                pacer.send(b"next")
+    assert watch.realigns == 1 and watch.skipped[lagging] == 1
+    assert [p.pending() for p in pacers] == [depth, depth]
+
+
+async def test_queue_fallback_ignores_loss_bursts_and_rechecks_before_skipping(monkeypatch):
+    watch = sync_watch()
+    losses = 0
+
+    async def quality(device, handle):
+        return {"tx_unacked_packets": losses, "tx_flushed_packets": 0}
+
+    monkeypatch.setattr(unicast, "read_link_quality", quality)
+    for losses in range(5):
+        for _ in range(30):
+            watch.observe_queue(0)
+        await watch.check_backlog()
+        assert watch.realigns == 0
+    for _ in range(30):
+        watch.observe_queue(0)
+    await watch.check_backlog()
+    watch.observe_queue(None)  # recovered before the next write
+    assert watch.realigns == 0 and not watch.take_skip(0)
+
+
+def test_sync_watch_skips_on_the_lagging_earbud_after_two_readings():
+    watch = sync_watch()
     t = 2_000_000
     watch.check((99, t), (100, t))  # left a frame late: once could be a fluke
     assert watch.pending_skips == [0, 0]
@@ -679,7 +758,27 @@ async def test_a_half_built_stream_is_cleaned_up(monkeypatch):
         assert state["state"] in ("IDLE", "CODEC_CONFIGURED", "RELEASING"), state
 
 
-async def test_an_earbud_back_in_its_case_ends_the_stream_normally():
+async def test_discovery_cancels_the_other_earbud_on_failure(monkeypatch):
+    started = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    async def prepare(member):
+        if member == "left":
+            await started.wait()
+            raise unicast.NoAnswer("left")
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaned.set()
+
+    monkeypatch.setattr(unicast, "prepare_earbud", prepare)
+    with pytest.raises(unicast.NoAnswer, match="left"):
+        await asyncio.wait_for(unicast.open_session(None, ["left", "right"], SETTING), 2)
+    assert cleaned.is_set()
+
+
+async def test_an_earbud_back_in_its_case_ends_the_stream_normally(caplog):
     """The CIS drops first (about a second before the ACL link, 2026-12-01):
     the stream ends at once and without an exception, and closing the session
     does not wait for a CIS that is gone."""
@@ -712,6 +811,8 @@ async def test_an_earbud_back_in_its_case_ends_the_stream_normally():
     asyncio.get_running_loop().call_later(0.3, lambda: asyncio.ensure_future(right.cis_link.disconnect()))
     await asyncio.wait_for(play.stream_live(session, reader, args, report, stop=asyncio.Event()), 10)
     assert report["cis_lost"] == ["right"]
+    assert len(report["cis_reasons"]) == 1
+    assert "no ISO link for connection handle" not in caplog.text
     assert len(iso_queue.listeners("flow")) == listeners_before  # the pacers took theirs off again
     assert right.cis_link.handle not in devices[0].cis_links
     started = time.monotonic()
@@ -806,6 +907,7 @@ async def test_adapted_session_streams_what_the_headphones_take():
     await asyncio.wait_for(play.stream_live(session, reader, args, report, on_tick=feed, stop=asyncio.Event()), 10)
     await asyncio.wait_for(unicast.close_session(session), 10)
     assert all(len(sdus) >= 8 for sdus in sent.values()), {k: len(v) for k, v in sent.items()}
+    assert sent["left"] == sent["right"]  # identical PCM must stay paired through encoding and stalls
     assert {len(sdu) for sdus in sent.values() for sdu in sdus} == {60}
     # The SDUs are 24 kHz LC3 (240 samples each) and carry the tone.
     decoder = lc3.Decoder(10000, 24000, 1)

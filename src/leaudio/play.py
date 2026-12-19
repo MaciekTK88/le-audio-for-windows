@@ -77,10 +77,12 @@ async def stream_live(
     # ACL link; sending on meanwhile only made Bumble warn every 30 ms ("no ISO
     # link for connection handle"), so the stream ends with the first CIS gone.
     lost: list[str] = []
+    lost_reasons: list[int] = []
 
     def cis_lost(side: str) -> Any:
         def on_disconnection(reason: int) -> None:
             lost.append(side)
+            lost_reasons.append(int(reason))
             logger.info("CIS to the %s earbud gone (reason 0x%02x): ending the stream", side, reason)
         return on_disconnection
 
@@ -123,20 +125,28 @@ async def stream_live(
             if on_tick is not None:
                 await on_tick(time.perf_counter(), reader, pacers)
             behind = await group.wait_room()
+            if lost or (stop is not None and stop.is_set()):
+                break  # a disconnection can itself free up the queue
+            if sync is not None:
+                sync.observe_queue(group.one_frame_late)
             left, right = reader.next_frame()
             channels = {"left": left, "right": right}
             if mono or any("mono" in s for s in sides):
                 channels["mono"] = [(a + b) * 0.5 for a, b in zip(left, right)]
                 if mono:
                     channels["left"] = channels["right"] = channels["mono"]
-            for index, (pacer, channel_encoders, endpoint_sides) in enumerate(zip(pacers, encoders, sides)):
+            # Finish both encodes before handing either SDU to the radio.
+            # Otherwise a slow second encode can split a pair across events.
+            sdus = []
+            for channel_encoders, endpoint_sides in zip(encoders, sides):
                 frames = []
                 for encoder, side in zip(channel_encoders, endpoint_sides):
                     pcm = channels[side]
                     if gain != 1.0:
                         pcm = [max(-1.0, min(1.0, x * gain)) for x in pcm]
                     frames.append(encoder.encode(pcm, setting.octets_per_codec_frame))  # keeps LC3 state
-                sdu = b"".join(frames)
+                sdus.append(b"".join(frames))
+            for index, (pacer, sdu) in enumerate(zip(pacers, sdus)):
                 if sync is not None and sync.take_skip(index):
                     continue  # this CIS has a frame too many queued: let it drain
                 if index in behind:
@@ -192,6 +202,7 @@ async def stream_live(
             pacer.close()
         if lost:
             report["cis_lost"] = lost
+            report["cis_reasons"] = lost_reasons
         if sync_task is not None:
             sync_task.cancel()
         if sync is not None:
@@ -212,7 +223,7 @@ async def stream_live(
 class SyncWatch:
     """Keeps the two earbuds playing in step.
 
-    Once a second it asks the controller which SDU each CIS sent last and
+    Periodically it asks the controller which SDU each CIS sent last and
     when (LE Read ISO TX Sync). If one CIS sends every frame a whole ISO
     interval later than the other twice in a row, it has an SDU too many
     queued, and every sound reaches that ear 7.5 ms late: an echo between
@@ -220,7 +231,7 @@ class SyncWatch:
     write drains the extra SDU without a gap (the queued one fills the slot).
     """
 
-    def __init__(self, session: unicast.Session, frame_ms: float, every_s: float = 1.0) -> None:
+    def __init__(self, session: unicast.Session, frame_ms: float, every_s: float = 0.25) -> None:
         self.session = session
         self.handles = [e.cis_handle for e in session.earbuds]
         self.interval_us = int(round(frame_ms * 1000))
@@ -231,6 +242,54 @@ class SyncWatch:
         self.offset_us: int | None = None
         self.worst_us = 0
         self._suspect = 0
+        self._previous: tuple[int, int] | None = None
+        self._late: int | None = None
+        self._streak = 0
+        self._baseline: tuple[int, int, int] | None = None
+        self._confirmed = False
+        self._reported_stale = False
+        self.max_streak = 0
+
+    def observe_queue(self, late: int | None) -> None:
+        """Check the backlog at the same point in every stereo send round.
+
+        A late completion alone often means a lost packet. Only drain a
+        persistent extra SDU after checking the radio counters, and only
+        if it is still queued when we are about to write.
+        """
+        if late is None or late != self._late or self.offset_us is not None:
+            self._late = late
+            self._streak = 0
+            self._baseline = None
+            self._confirmed = False
+        if late is None or self.offset_us is not None:
+            return
+        self._streak += 1
+        self.max_streak = max(self.max_streak, self._streak)
+        if self._confirmed:
+            logger.info("CIS %d one frame behind for %d rounds without new losses, draining one frame",
+                        self.handles[late], self._streak)
+            self.pending_skips[late] = 1
+            self.realigns += 1
+            self._late = None
+
+    async def check_backlog(self) -> None:
+        """Fallback when the controller returns frozen or missing TX Sync data."""
+        late = self._late
+        if late is None or self._streak < 12:
+            return
+        streak = self._streak
+        quality = await unicast.read_link_quality(self.session.device, self.handles[late])
+        if self._late != late or self._streak < streak:
+            return  # recovered during the query
+        if "tx_unacked_packets" not in quality or "tx_flushed_packets" not in quality:
+            self._baseline = None
+            return
+        losses = quality["tx_unacked_packets"], quality["tx_flushed_packets"]
+        if self._baseline is None or self._baseline[:2] != losses:
+            self._baseline = (*losses, self._streak)
+        elif self._streak - self._baseline[2] >= 12:
+            self._confirmed = True
 
     def take_skip(self, index: int) -> bool:
         if self.pending_skips[index] > 0:
@@ -243,37 +302,65 @@ class SyncWatch:
         """A write left out for another reason (CigPacer, an earbud far
         behind): counted like ours, so the offset stays right."""
         self.skipped[index] += 1
+        self._suspect = 0
 
-    def check(self, a: tuple[int, int], b: tuple[int, int]) -> None:
+    def check(self, a: tuple[int, int] | None, b: tuple[int, int] | None) -> None:
         if any(self.pending_skips):
             return  # a correction is still on its way
+        if a is None or b is None:
+            self._suspect = 0
+            self.offset_us = None
+            return
+        sequences = a[0], b[0]
+        previous = self._previous
+        self._previous = sequences
+        if previous is not None and any(
+            not 0 < (new - old) % 0x10000 < 0x8000 for new, old in zip(sequences, previous)
+        ):
+            # A stalled CIS can report the same last SDU on successive reads.
+            self._suspect = 0
+            self.offset_us = None
+            return
         offset = unicast.stream_offset_us(a, b, self.interval_us, self.skipped[0], self.skipped[1])
         self.offset_us = offset
         self.worst_us = max(self.worst_us, abs(offset))
         frames = round(offset / self.interval_us)
-        if frames == 0:
+        # A stale timestamp or reset counter must never mute an ear for
+        # hundreds of frames. A real queue imbalance is only a few SDUs.
+        if abs(frames) > 5 or abs(offset - frames * self.interval_us) > self.interval_us // 4:
             self._suspect = 0
             return
-        self._suspect += 1
-        if self._suspect >= 2:  # not a read that straddled an event
-            lagging = 0 if frames > 0 else 1
-            self.pending_skips[lagging] += abs(frames)
-            self.realigns += 1
-            self._suspect = 0
-            logger.info("earbuds out of step by %d us: skipping %d write(s) on CIS %d",
-                        offset, abs(frames), self.handles[lagging])
+        if frames == 0 or frames != self._suspect:
+            self._suspect = frames
+            return
+        # Two fresh readings agree on both direction and size. Drain one
+        # frame and measure again before making another correction.
+        lagging = 0 if frames > 0 else 1
+        self.pending_skips[lagging] = 1
+        self.realigns += 1
+        self._suspect = 0
+        logger.info("earbuds out of step by %d us: skipping one write on CIS %d",
+                    offset, self.handles[lagging])
 
     async def run(self) -> None:
         while True:
             await asyncio.sleep(self.every_s)
+            skipped = self.skipped.copy()
             a = await unicast.read_tx_sync(self.session.device, self.handles[0])
             b = await unicast.read_tx_sync(self.session.device, self.handles[1])
-            if a is not None and b is not None:
+            if self.skipped == skipped:
                 self.check(a, b)
+                if self.offset_us is None:
+                    if not self._reported_stale:
+                        logger.info("No fresh ISO TX Sync readings (%s, %s), checking stereo queues", a, b)
+                        self._reported_stale = True
+                    await self.check_backlog()
 
     def snapshot(self) -> dict[str, Any]:
-        result = {"offset_us": self.offset_us, "worst_us": self.worst_us, "realigns": self.realigns}
+        result = {"offset_us": self.offset_us, "worst_us": self.worst_us, "realigns": self.realigns,
+                  "max_queue_streak": self.max_streak}
         self.worst_us = 0
+        self.max_streak = 0
         return result
 
 
@@ -299,6 +386,12 @@ def print_period(period: dict[str, Any]) -> None:
     send = period.get("send_intervals", {})
     flushed = {side: q.get("tx_flushed_packets") for side, q in period["link"].items()}
     unacked = {side: q.get("tx_unacked_packets") for side, q in period["link"].items()}
+    sync = period.get("sync")
+    timing = "single stream"
+    if sync:
+        timing = (f"L-R offset {sync['offset_us']} us (worst {sync['worst_us']})"
+                  if sync["offset_us"] is not None else "L-R offset unavailable")
+        timing += f", longest queue imbalance {sync['max_queue_streak']} frames, realigned {sync['realigns']}"
     print(
         f"[{period['t_s']:6.1f} s] buffer {fill['min']}/{fill['mean']}/{fill['max']} ms "
         f"(min/mean/max), silence {period['silence_frames']}, underruns {period['underruns']}, "
@@ -307,8 +400,7 @@ def print_period(period: dict[str, Any]) -> None:
         f"missed slots ~{period.get('missed_slots')}, late sends {period.get('late_sends')}, "
         f"skipped sends {period.get('skipped_sends')}, stalls {period.get('stalls')}, "
         f"send gaps >2x {send.get('over_2x')} (longest {send.get('max_ms')} ms), unacked so far {unacked}, "
-        f"L-R offset {(period.get('sync') or {}).get('offset_us')} us "
-        f"(worst {(period.get('sync') or {}).get('worst_us')}, realigned {(period.get('sync') or {}).get('realigns')}), "
+        f"{timing}, "
         f"flushed so far {flushed}"
     )
 

@@ -6,6 +6,31 @@ change how things work.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
+### Added
+
+- Choose **Release headphones for phone** in the tray to disconnect the PC
+  and pause automatic connections. Choose **Reconnect headphones** to switch
+  back. The pause lasts until the app restarts.
+
+### Changed
+
+- After a short connection, retries wait for sustained PC audio. Continuous
+  background sound can trigger only one retry. A timeout just as streaming
+  starts reopens the card session while keeping the retry delay.
+- Both earbuds now go through service discovery together. Balanced mode queues
+  one extra 7.5 ms frame per earbud to absorb late writes.
+
+### Fixed
+
+- The sender encodes both channels before sending either. Stereo timing
+  corrections require two fresh, matching readings and drain one frame at
+  a time. When the card reports stale timing data, the app checks for a
+  persistent extra queued frame and checks loss counters before correcting.
+- A connection lost during handoff no longer leaves the PC streaming to
+  the remaining earbud or sending a final frame to a disconnected earbud.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
@@ -145,5 +170,6 @@ AX211, Windows 11) with one pair of earbuds (Technics EAH-AZ100).
 - Stereo headsets have only been tested against simulated devices.
 - While the app holds the card, Windows' own Bluetooth is off.
 
+[0.3.0]: https://github.com/MaciekTK88/le-audio-for-windows/releases/tag/v0.3.0
 [0.2.0]: https://github.com/MaciekTK88/le-audio-for-windows/releases/tag/v0.2.0
 [0.1.0]: https://github.com/MaciekTK88/le-audio-for-windows/releases/tag/v0.1.0

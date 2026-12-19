@@ -464,7 +464,19 @@ async def open_session(
     devices' PACS offers (le_audio.choose_setting, choose_contexts), so the
     session's setting may differ from `setting`: read session.parameters.
     Without it they are sent as given (the command-line tools)."""
-    found = [(connection, *await prepare_earbud(connection)) for connection in connections]
+    # Discovery takes several seconds per earbud. Each link has its own
+    # GATT client, so discover them together, preserving the member order.
+    # A failed or aborted discovery must not leave requests on the other
+    # link racing its teardown.
+    discovery = [asyncio.create_task(prepare_earbud(connection)) for connection in connections]
+    try:
+        prepared = await asyncio.gather(*discovery)
+    except BaseException:
+        for task in discovery:
+            task.cancel()
+        await asyncio.gather(*discovery, return_exceptions=True)
+        raise
+    found = [(connection, *result) for connection, result in zip(connections, prepared)]
     for connection, _, _, info in found:
         logger.info("%s: sink locations 0x%x, available contexts %s, %s", connection.peer_address,
                     info.locations,
@@ -805,6 +817,7 @@ class CigPacer:
         self.lag_allowance = lag_allowance
         self.stalls = 0
         self.late_sends = [0 for _ in pacers]  # sent before this CIS's completion came
+        self.one_frame_late: int | None = None  # after grace, before this round's sends
         self.skipped = [0 for _ in pacers]  # not sent: this CIS was too far behind
         self._flow = asyncio.Event()
         self._queues = list({id(p.queue): p.queue for p in pacers}.values())  # Bumble shares one ISO queue
@@ -822,6 +835,7 @@ class CigPacer:
         """Wait for room; return the indexes of the CIS to skip this round
         (usually none). Encode their frame anyway: the LC3 state goes on."""
         first_room: float | None = None
+        self.one_frame_late = None
         while True:
             pending = [p.pending() for p in self.pacers]
             waiting = [i for i, p in enumerate(self.pacers) if pending[i] >= p.depth]
@@ -859,6 +873,10 @@ class CigPacer:
                 self.skipped[i] += 1
             else:
                 self.late_sends[i] += 1
+        if not skip and len(pending) == 2 and len(waiting) == 1:
+            i = waiting[0]
+            if pending[i] == self.pacers[i].depth and pending[i] == pending[1 - i] + 1:
+                self.one_frame_late = i
         return sorted(skip)
 
     def _free_buffers(self) -> int | None:

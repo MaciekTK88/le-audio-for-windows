@@ -397,3 +397,10 @@ The user restarted the tray to try task 22 with the AZ100; it streamed in the en
 
 - Commit d9b58a8 on `main`, tag `v0.2.0`. The release run (Actions run 48832079149) passed build and release and created a draft pre-release with `LE-Audio-for-Windows-0.2.0-setup.exe` (25,752,729 bytes) and `SHA256SUMS.txt`; the tests on `main` passed. A local `build_app.ps1` of the same commit: 24.6 MB installer, smoke test passed, `leaudio-app.json` records d9b58a8 without `+changes`.
 - The user downloaded the draft's installer, installed it, used it and uninstalled it: "everything seems to work". Not tried: AX210/BE200, other headphones (issue 3).
+
+## AZ100 handoff and unavailable stereo timing on the AX211 (2026-12-19 to 2026-12-20)
+
+- The right CIS timed out nine times between 23:44:59 and 23:48:00, about a second into playback each time. The stream lasted over ten minutes after a tray restart. The timeout alone cannot tell us whether the phone held the earbuds. The tray now reopens its card session after this startup failure and keeps the retry hold.
+- With both earbuds streaming, the AX211 returned the same sequence number and timestamp pair `(0, 0)` for both CISes on repeated ISO TX Sync reads. The old calculation would report zero offset even with no timing information. Treat earlier zero readings with caution.
+- At 16:08:55 on December 10, all 4,001 sends in a 30-second period went out before the left completion, with no increase in unacknowledged packets on either side. This suggests an extra queued frame. The new fallback checks the queue depths after the grace period and requires stable loss counters before draining a frame. It cannot measure playback inside the earbuds.
+- With parallel discovery, the two live starts in Balanced mode took 4.7 and 4.9 seconds from starting stream setup to streaming, down from about 8 seconds with sequential discovery.

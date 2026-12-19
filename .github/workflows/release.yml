@@ -112,6 +112,19 @@ jobs:
           "leaudio-app.json: version $($info.version), commit $($info.commit) (= $head), Python $($info.python), Bumble $($info.bumble), liblc3 $($info.liblc3)" |
             Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
+      - name: Install and smoke-test the release on the Windows runner
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $setup = Join-Path $PWD "build\installer\LE-Audio-for-Windows-$env:VERSION-setup.exe"
+          $process = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
+          $runtime = Join-Path $env:ProgramFiles 'LE Audio for Windows\python'
+          $env:LEAUDIO_DATA_DIR = Join-Path $env:RUNNER_TEMP 'installed-smoke-data'
+          & (Join-Path $runtime 'python.exe') 'build\smoke_test.py'
+
       - name: SHA256SUMS.txt
         shell: pwsh
         env:

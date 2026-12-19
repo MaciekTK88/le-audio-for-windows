@@ -79,11 +79,28 @@ that shows up is used.
   flyout controls (Spotify, browsers, ...). Volume gestures change the
   earbuds' own volume.
 - **Audio mode**: *Low latency (games)* (default, about 9 ms more than wired
-  headphones), *Balanced* (fewer dropouts, +8 ms), *Most stable (music)*
+  headphones), *Balanced* (fewer dropouts, about +15 ms), *Most stable (music)*
   (+25 ms). All send the same LC3 bitrate (124 kbps per channel on the AZ100).
-- **Reconnect headphones** restarts the stream; **Open log** shows
-  `reports/leaudio-tray.log`; **Quit** stops the stream and gives the previous
-  output back.
+- **Reconnect headphones** restarts the stream. **Open log** shows
+  `reports/leaudio-tray.log`. **Quit** stops the stream and restores the
+  previous output.
+
+## Switching between a phone and this PC
+
+1. Pause PC audio and choose **Release headphones for phone** in the tray.
+   Wait for *Released for phone*, then connect from the phone. The PC leaves
+   the headphones alone even if a game or browser starts playing.
+2. To switch back, disconnect the headphones on the phone and choose
+   **Reconnect headphones** in the tray. No need to pair again.
+
+The release lasts for this run of the app. Pairing or turning Bluetooth back
+on also resumes automatic connections. To keep the PC disconnected across
+restarts, turn **Bluetooth** off in the tray.
+
+If a connection drops soon after it starts, the app waits for sustained PC
+audio before retrying. After another drop, it waits for about five seconds
+of quiet and new playback. **Reconnect headphones** bypasses the wait.
+Putting the earbuds in the case normally resets this behavior.
 
 ## Things to know
 
@@ -91,10 +108,6 @@ that shows up is used.
   before running `leaudio-play`, `leaudio-latency` or other tools on the card.
 - While the earbuds are out of the case the stream runs, even in silence
   (instant sound for games); that uses the earbuds' battery like playing.
-- **Listening on your phone while the app runs:** when the headphones drop the
-  connection twice in a row within a few minutes, the app leaves them alone
-  (before, they said "connected" again and again). It connects again when
-  this PC plays sound, or at once with *Reconnect headphones*.
 - Latency is the same as `leaudio-play` (about 9 ms more than wired headphones
   on this PC, `FINDINGS.md`).
 - Windows' own Bluetooth stays off while the card is on WinUSB (`ROLLBACK.md`
